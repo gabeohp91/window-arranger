@@ -1,8 +1,8 @@
-# SapXep Window Arranger
+# Window Arranger
 
 **English** · [Tiếng Việt](#tiếng-việt)
 
-A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray and keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. Drag a window edge to resize a split and SapXep remembers the ratio; drag a window onto another one to swap them.
+A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray and keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. Drag a window edge to resize a split and Window Arranger remembers the ratio; drag a window onto another one to swap them.
 
 - One 45 KB exe, written in plain C# and compiled with the `csc.exe` that ships with Windows: no runtime, no installer, no admin rights, no hooks injected into other apps.
 - Multi-monitor and mixed-DPI aware, landscape and portrait screens, ultra-wide screens.
@@ -39,8 +39,8 @@ A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray 
 
 ## Install
 
-1. Download `SapXep.exe` from [Releases](../../releases) (not code-signed; SmartScreen may warn: *More info → Run anyway*), or build it yourself.
-2. Put it anywhere, e.g. `%LOCALAPPDATA%\Programs\SapXepCuaSo\SapXep.exe`, and double-click it. A blue icon appears in the tray.
+1. Download `WindowArranger.exe` from [Releases](../../releases) (not code-signed; SmartScreen may warn: *More info → Run anyway*), or build it yourself.
+2. Put it anywhere, e.g. `%LOCALAPPDATA%\Programs\WindowArranger\WindowArranger.exe`, and double-click it. A blue icon appears in the tray.
 3. Optional: tray menu → **Start with Windows**.
 
 ## Hotkeys
@@ -53,7 +53,7 @@ A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray 
 | `Win+Alt+Q` | Toggle auto mode |
 | `Win+Alt+E` | Re-split the current monitor evenly (keeps the side column width) |
 
-Left-click on the tray icon = arrange the current monitor. If another app already owns a hotkey, SapXep tells you and the tray menu still works.
+Left-click on the tray icon = arrange the current monitor. If another app already owns a hotkey, Window Arranger tells you and the tray menu still works.
 
 ## Tray menu
 
@@ -67,16 +67,16 @@ Each monitor's layout is a small tree: every node splits its area into cells sid
 
 - 1 main window: full work area. 2: side by side (stacked on portrait screens). 3: one big cell plus two stacked (three columns on ultra-wide screens). 4 or more: a grid whose row count keeps cells closest to a 1.4 aspect ratio, upper rows getting fewer, wider cells.
 - Side apps take a column of about 24 % on landscape screens (30 % row on portrait).
-- When you drag an edge, SapXep finds exactly the divider on that edge in the tree, moves it (each cell keeps at least 10 %), and stores the ratio under a key such as `L:m3` (landscape, three main windows), so the same layout comes back next time.
+- When you drag an edge, Window Arranger finds exactly the divider on that edge in the tree, moves it (each cell keeps at least 10 %), and stores the ratio under a key such as `L:m3` (landscape, three main windows), so the same layout comes back next time.
 
 ## Command line
 
 ```
-SapXep.exe                 start in the tray (single instance)
-SapXep.exe --now           arrange the current monitor once and exit
-SapXep.exe --all           arrange every monitor once and exit
-SapXep.exe --dry [--all]   print the plan (window, role, current and target rectangles) without moving anything
-SapXep.exe --lang=en|vi    override the language for this run
+WindowArranger.exe                 start in the tray (single instance)
+WindowArranger.exe --now           arrange the current monitor once and exit
+WindowArranger.exe --all           arrange every monitor once and exit
+WindowArranger.exe --dry [--all]   print the plan (window, role, current and target rectangles) without moving anything
+WindowArranger.exe --lang=en|vi    override the language for this run
 ```
 
 ## Settings storage
@@ -86,20 +86,20 @@ Everything is in `HKCU\Software\SapXepCuaSo`: `Gap`, `Auto`, `Language`, sub-key
 ## Build from source
 
 ```powershell
-git clone https://github.com/gabeohp91/sapxep-window-arranger
-cd sapxep-window-arranger
-.\build.cmd        # -> SapXep.exe
+git clone https://github.com/gabeohp91/window-arranger
+cd window-arranger
+.\build.cmd        # -> WindowArranger.exe
 ```
 
 ## Uninstall
 
-Tray menu → untick *Start with Windows* → *Exit*, delete `SapXep.exe`, and optionally delete the key `HKCU\Software\SapXepCuaSo`.
+Tray menu → untick *Start with Windows* → *Exit*, delete `WindowArranger.exe`, and optionally delete the key `HKCU\Software\SapXepCuaSo`.
 
 ## Limitations
 
 - Windows only (10/11, .NET Framework 4.x).
 - Windows that cannot be resized, tool windows, always-on-top windows and dialogs are left alone.
-- Elevated (administrator) windows cannot be moved by a normal-rights app; run SapXep elevated if you need that.
+- Elevated (administrator) windows cannot be moved by a normal-rights app; run Window Arranger elevated if you need that.
 
 ## License
 
@@ -109,9 +109,9 @@ Tray menu → untick *Start with Windows* → *Exit*, delete `SapXep.exe`, and o
 
 # Tiếng Việt
 
-[English](#sapxep-window-arranger) · **Tiếng Việt**
+[English](#window-arranger) · **Tiếng Việt**
 
-Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, rất nhỏ gọn. App nằm ở khay hệ thống và giữ cửa sổ trên mọi màn hình luôn xếp gọn cạnh nhau: mở, đóng, thu nhỏ hay chuyển một cửa sổ là màn hình tự xếp lại. Kéo cạnh cửa sổ để đổi tỉ lệ chia, SapXep sẽ nhớ tỉ lệ đó; kéo một cửa sổ thả vào ô khác để đổi chỗ.
+Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, rất nhỏ gọn. App nằm ở khay hệ thống và giữ cửa sổ trên mọi màn hình luôn xếp gọn cạnh nhau: mở, đóng, thu nhỏ hay chuyển một cửa sổ là màn hình tự xếp lại. Kéo cạnh cửa sổ để đổi tỉ lệ chia, Window Arranger sẽ nhớ tỉ lệ đó; kéo một cửa sổ thả vào ô khác để đổi chỗ.
 
 - Một tệp exe 45 KB, viết bằng C# thuần, biên dịch bằng `csc.exe` có sẵn trong Windows: không cần runtime, bộ cài hay quyền quản trị, không chèn mã vào ứng dụng khác.
 - Hỗ trợ nhiều màn hình với độ phóng khác nhau, màn hình ngang, dọc và siêu rộng.
@@ -153,8 +153,8 @@ Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, rất nhỏ g�
 
 ## Cài đặt
 
-1. Tải `SapXep.exe` ở mục [Releases](../../releases). Exe chưa ký số nên SmartScreen có thể cảnh báo: chọn *More info → Run anyway*. Hoặc tự biên dịch.
-2. Đặt tệp ở đâu cũng được, ví dụ `%LOCALAPPDATA%\Programs\SapXepCuaSo\SapXep.exe`, rồi nhấp đúp. Biểu tượng xanh sẽ hiện ở khay.
+1. Tải `WindowArranger.exe` ở mục [Releases](../../releases). Exe chưa ký số nên SmartScreen có thể cảnh báo: chọn *More info → Run anyway*. Hoặc tự biên dịch.
+2. Đặt tệp ở đâu cũng được, ví dụ `%LOCALAPPDATA%\Programs\WindowArranger\WindowArranger.exe`, rồi nhấp đúp. Biểu tượng xanh sẽ hiện ở khay.
 3. Tuỳ chọn: menu khay → **Khởi động cùng Windows**.
 
 ## Phím tắt
@@ -167,7 +167,7 @@ Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, rất nhỏ g�
 | `Win+Alt+Q` | Bật/tắt chế độ tự động |
 | `Win+Alt+E` | Chia đều lại màn hình đang dùng (giữ độ rộng cột phụ) |
 
-Nhấp chuột trái vào biểu tượng khay cũng sắp xếp màn hình đang dùng. Nếu ứng dụng khác đã chiếm một phím tắt, SapXep sẽ báo, và menu khay vẫn dùng được bình thường.
+Nhấp chuột trái vào biểu tượng khay cũng sắp xếp màn hình đang dùng. Nếu ứng dụng khác đã chiếm một phím tắt, Window Arranger sẽ báo, và menu khay vẫn dùng được bình thường.
 
 ## Menu khay
 
@@ -185,16 +185,16 @@ Bố cục của mỗi màn hình là một cây nhỏ: mỗi nút chia vùng c�
   - 3 cửa sổ: một ô lớn cộng hai ô chồng nhau (ba cột trên màn hình siêu rộng).
   - Từ 4 cửa sổ: thành lưới. Số hàng được chọn sao cho ô gần tỷ lệ 1,4 nhất; hàng trên ít cửa sổ hơn nên ô rộng hơn.
 - **Ứng dụng phụ:** chiếm cột khoảng 24 % trên màn hình ngang, hàng 30 % trên màn hình dọc.
-- **Khi bạn kéo cạnh:** SapXep tìm đúng đường chia ở cạnh đó trong cây và dịch nó, mỗi ô giữ tối thiểu 10 %. Tỉ lệ được lưu dưới một khoá như `L:m3` (màn hình ngang, ba cửa sổ chính), nên lần sau bố cục cũ trở lại đúng như vậy.
+- **Khi bạn kéo cạnh:** Window Arranger tìm đúng đường chia ở cạnh đó trong cây và dịch nó, mỗi ô giữ tối thiểu 10 %. Tỉ lệ được lưu dưới một khoá như `L:m3` (màn hình ngang, ba cửa sổ chính), nên lần sau bố cục cũ trở lại đúng như vậy.
 
 ## Dòng lệnh
 
 ```
-SapXep.exe                 chạy ở khay (chỉ một bản)
-SapXep.exe --now           xếp màn hình đang dùng một lần rồi thoát
-SapXep.exe --all           xếp mọi màn hình một lần rồi thoát
-SapXep.exe --dry [--all]   in kế hoạch (cửa sổ, vai trò, khung hiện tại và khung đích), không di chuyển gì
-SapXep.exe --lang=en|vi    ép ngôn ngữ cho lần chạy này
+WindowArranger.exe                 chạy ở khay (chỉ một bản)
+WindowArranger.exe --now           xếp màn hình đang dùng một lần rồi thoát
+WindowArranger.exe --all           xếp mọi màn hình một lần rồi thoát
+WindowArranger.exe --dry [--all]   in kế hoạch (cửa sổ, vai trò, khung hiện tại và khung đích), không di chuyển gì
+WindowArranger.exe --lang=en|vi    ép ngôn ngữ cho lần chạy này
 ```
 
 ## Nơi lưu cài đặt
@@ -209,22 +209,22 @@ Ngoài hai chỗ trên, app không ghi gì ở nơi khác.
 ## Biên dịch từ mã nguồn
 
 ```powershell
-git clone https://github.com/gabeohp91/sapxep-window-arranger
-cd sapxep-window-arranger
-.\build.cmd        # -> SapXep.exe
+git clone https://github.com/gabeohp91/window-arranger
+cd window-arranger
+.\build.cmd        # -> WindowArranger.exe
 ```
 
 ## Gỡ cài đặt
 
 1. Menu khay → bỏ dấu *Khởi động cùng Windows* → *Thoát*.
-2. Xoá tệp `SapXep.exe`.
+2. Xoá tệp `WindowArranger.exe`.
 3. Tuỳ chọn: xoá khoá `HKCU\Software\SapXepCuaSo`.
 
 ## Giới hạn
 
 - Chỉ chạy trên Windows 10/11 có .NET Framework 4.x.
 - Không động vào cửa sổ không đổi được kích thước, cửa sổ công cụ, cửa sổ luôn ở trên và hộp thoại.
-- App chạy quyền thường không di chuyển được cửa sổ chạy quyền quản trị; nếu cần, hãy chạy SapXep bằng quyền quản trị.
+- App chạy quyền thường không di chuyển được cửa sổ chạy quyền quản trị; nếu cần, hãy chạy Window Arranger bằng quyền quản trị.
 
 ## Giấy phép
 

@@ -1,5 +1,5 @@
-﻿// SapXep (Window Arranger) - automatically tiles the open windows on each monitor.
-// SapXep (Sắp xếp cửa sổ) - tự động sắp xếp các cửa sổ đang mở trên từng màn hình.
+// Window Arranger - automatically tiles the open windows on each monitor.
+// Window Arranger (Sắp xếp cửa sổ) - tự động sắp xếp các cửa sổ đang mở trên từng màn hình.
 //
 // Build: build.cmd (uses the csc.exe that ships with Windows, nothing to install).
 // Biên dịch: build.cmd (dùng csc.exe có sẵn trong Windows, không cần cài gì thêm).
@@ -44,9 +44,9 @@ using Microsoft.Win32;
 using System.Reflection;
 
 // File properties shown in Windows Explorer. / Thông tin tệp hiện trong File Explorer.
-[assembly: AssemblyTitle("SapXep Window Arranger")]
+[assembly: AssemblyTitle("Window Arranger")]
 [assembly: AssemblyDescription("Automatic window tiling / Tự động sắp xếp cửa sổ")]
-[assembly: AssemblyProduct("SapXep Window Arranger")]
+[assembly: AssemblyProduct("Window Arranger")]
 [assembly: AssemblyCompany("Nguyễn Duy Tùng (duytung.vn)")]
 [assembly: AssemblyCopyright("(©) Nguyễn Duy Tùng — duytung.vn. MIT License.")]
 [assembly: AssemblyVersion("1.0.0.0")]
