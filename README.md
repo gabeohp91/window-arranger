@@ -1,115 +1,6 @@
 # Window Arranger
 
-**English** · [Tiếng Việt](#tiếng-việt)
-
-A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray and keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. Drag a window edge to resize a split and Window Arranger remembers the ratio; drag a window onto another one to swap them.
-
-- One 45 KB exe, written in plain C# and compiled with the `csc.exe` that ships with Windows: no runtime, no installer, no admin rights, no hooks injected into other apps.
-- Multi-monitor and mixed-DPI aware, landscape and portrait screens, ultra-wide screens.
-- Bilingual: English and Vietnamese, following the Windows display language, switchable from the tray menu.
-- Version 1.0.0 · MIT License.
-
-## Contents
-
-- [Features](#features)
-- [Install](#install)
-- [Hotkeys](#hotkeys)
-- [Tray menu](#tray-menu)
-- [How the layout works](#how-the-layout-works)
-- [Command line](#command-line)
-- [Settings storage](#settings-storage)
-- [Build from source](#build-from-source)
-- [Uninstall](#uninstall)
-- [Limitations](#limitations)
-- [License](#license)
-
-## Features
-
-- **Auto mode** (on by default): a monitor is re-tiled whenever its set of windows changes: a window opens, closes, is minimized, maximized, restored, moved to another monitor (also `Win+Shift+Arrow`), or a virtual desktop is switched. Full-screen apps (games, videos) are never disturbed.
-- **Learns your splits**: drag the edge of a tiled window and only the divider on that edge moves; the neighbouring cell shrinks or grows, the rest stays. The new ratio is remembered for that layout.
-- **Swap by dragging**: drop a window on another cell to swap places; drop it on another monitor to insert it under the cursor.
-- **Window roles**, remembered per program:
-  - *Main*: gets the biggest cell (default for AutoCAD, Blender, CapCut, Photoshop, Illustrator, Revit, SketchUp, Premiere, After Effects, Visual Studio).
-  - *Normal*: shares the main area.
-  - *Side*: goes into a narrow column on the right, or a bottom row on portrait screens (default for Zalo, Telegram, Discord, Slack, Teams, Spotify, WhatsApp, Signal, Messenger, Skype, Viber, LINE).
-  - *Don't arrange*: left completely free.
-- **Undo** the last arrangement, **re-split evenly**, adjustable **gap** (0 / 4 / 8 / 16 px).
-- Compensates the invisible borders of Windows 10/11 windows, so gaps are truly even.
-- Never activates or reorders windows (no focus stealing), never blocks if an app is slow to respond.
-
-## Install
-
-1. Download `WindowArranger.exe` from [Releases](../../releases) (not code-signed; SmartScreen may warn: *More info → Run anyway*), or build it yourself.
-2. Put it anywhere, e.g. `%LOCALAPPDATA%\Programs\WindowArranger\WindowArranger.exe`, and double-click it. A blue icon appears in the tray.
-3. Optional: tray menu → **Start with Windows**.
-
-## Hotkeys
-
-| Keys | Action |
-|---|---|
-| `Win+Alt+A` | Arrange the current monitor |
-| `Win+Alt+S` | Arrange every monitor |
-| `Win+Alt+Z` | Undo the last arrangement |
-| `Win+Alt+Q` | Toggle auto mode |
-| `Win+Alt+E` | Re-split the current monitor evenly (keeps the side column width) |
-
-Left-click on the tray icon = arrange the current monitor. If another app already owns a hotkey, Window Arranger tells you and the tray menu still works.
-
-## Tray menu
-
-*Arrange current monitor* · *Arrange every monitor* · *Undo* · *Auto arrange* · *Role of &lt;program&gt;* (Main / Normal / Side / Don't arrange / Default) · *Gap between windows* · *Re-split this monitor evenly* · *Forget all learned ratios* · *Language / Ngôn ngữ* (Auto / English / Tiếng Việt) · *Start with Windows* · *Exit*.
-
-The role menu applies to the window you used last.
-
-## How the layout works
-
-Each monitor's layout is a small tree: every node splits its area into cells side by side or stacked, with its own ratios.
-
-- 1 main window: full work area. 2: side by side (stacked on portrait screens). 3: one big cell plus two stacked (three columns on ultra-wide screens). 4 or more: a grid whose row count keeps cells closest to a 1.4 aspect ratio, upper rows getting fewer, wider cells.
-- Side apps take a column of about 24 % on landscape screens (30 % row on portrait).
-- When you drag an edge, Window Arranger finds exactly the divider on that edge in the tree, moves it (each cell keeps at least 10 %), and stores the ratio under a key such as `L:m3` (landscape, three main windows), so the same layout comes back next time.
-
-## Command line
-
-```
-WindowArranger.exe                 start in the tray (single instance)
-WindowArranger.exe --now           arrange the current monitor once and exit
-WindowArranger.exe --all           arrange every monitor once and exit
-WindowArranger.exe --dry [--all]   print the plan (window, role, current and target rectangles) without moving anything
-WindowArranger.exe --lang=en|vi    override the language for this run
-```
-
-## Settings storage
-
-Everything is in `HKCU\Software\SapXepCuaSo`: `Gap`, `Auto`, `Language`, sub-keys `Roles` (per program) and `Weights` (learned ratios). Start-with-Windows uses the value `SapXepCuaSo` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Nothing is written anywhere else.
-
-## Build from source
-
-```powershell
-git clone https://github.com/gabeohp91/window-arranger
-cd window-arranger
-.\build.cmd        # -> WindowArranger.exe
-```
-
-## Uninstall
-
-Tray menu → untick *Start with Windows* → *Exit*, delete `WindowArranger.exe`, and optionally delete the key `HKCU\Software\SapXepCuaSo`.
-
-## Limitations
-
-- Windows only (10/11, .NET Framework 4.x).
-- Windows that cannot be resized, tool windows, always-on-top windows and dialogs are left alone.
-- Elevated (administrator) windows cannot be moved by a normal-rights app; run Window Arranger elevated if you need that.
-
-## License
-
-[MIT](LICENSE) © Nguyễn Duy Tùng ([duytung.vn](https://duytung.vn))
-
----
-
-# Tiếng Việt
-
-[English](#window-arranger) · **Tiếng Việt**
+**Tiếng Việt** · [English](#english)
 
 Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, rất nhỏ gọn. App nằm ở khay hệ thống và giữ cửa sổ trên mọi màn hình luôn xếp gọn cạnh nhau: mở, đóng, thu nhỏ hay chuyển một cửa sổ là màn hình tự xếp lại. Kéo cạnh cửa sổ để đổi tỉ lệ chia, Window Arranger sẽ nhớ tỉ lệ đó; kéo một cửa sổ thả vào ô khác để đổi chỗ.
 
@@ -227,5 +118,114 @@ cd window-arranger
 - App chạy quyền thường không di chuyển được cửa sổ chạy quyền quản trị; nếu cần, hãy chạy Window Arranger bằng quyền quản trị.
 
 ## Giấy phép
+
+[MIT](LICENSE) © Nguyễn Duy Tùng ([duytung.vn](https://duytung.vn))
+
+---
+
+# English
+
+[Tiếng Việt](#window-arranger) · **English**
+
+A tiny automatic **window tiler for Windows 10/11**. It sits in the system tray and keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. Drag a window edge to resize a split and Window Arranger remembers the ratio; drag a window onto another one to swap them.
+
+- One 45 KB exe, written in plain C# and compiled with the `csc.exe` that ships with Windows: no runtime, no installer, no admin rights, no hooks injected into other apps.
+- Multi-monitor and mixed-DPI aware, landscape and portrait screens, ultra-wide screens.
+- Bilingual: English and Vietnamese, following the Windows display language, switchable from the tray menu.
+- Version 1.0.0 · MIT License.
+
+## Contents
+
+- [Features](#features)
+- [Install](#install)
+- [Hotkeys](#hotkeys)
+- [Tray menu](#tray-menu)
+- [How the layout works](#how-the-layout-works)
+- [Command line](#command-line)
+- [Settings storage](#settings-storage)
+- [Build from source](#build-from-source)
+- [Uninstall](#uninstall)
+- [Limitations](#limitations)
+- [License](#license)
+
+## Features
+
+- **Auto mode** (on by default): a monitor is re-tiled whenever its set of windows changes: a window opens, closes, is minimized, maximized, restored, moved to another monitor (also `Win+Shift+Arrow`), or a virtual desktop is switched. Full-screen apps (games, videos) are never disturbed.
+- **Learns your splits**: drag the edge of a tiled window and only the divider on that edge moves; the neighbouring cell shrinks or grows, the rest stays. The new ratio is remembered for that layout.
+- **Swap by dragging**: drop a window on another cell to swap places; drop it on another monitor to insert it under the cursor.
+- **Window roles**, remembered per program:
+  - *Main*: gets the biggest cell (default for AutoCAD, Blender, CapCut, Photoshop, Illustrator, Revit, SketchUp, Premiere, After Effects, Visual Studio).
+  - *Normal*: shares the main area.
+  - *Side*: goes into a narrow column on the right, or a bottom row on portrait screens (default for Zalo, Telegram, Discord, Slack, Teams, Spotify, WhatsApp, Signal, Messenger, Skype, Viber, LINE).
+  - *Don't arrange*: left completely free.
+- **Undo** the last arrangement, **re-split evenly**, adjustable **gap** (0 / 4 / 8 / 16 px).
+- Compensates the invisible borders of Windows 10/11 windows, so gaps are truly even.
+- Never activates or reorders windows (no focus stealing), never blocks if an app is slow to respond.
+
+## Install
+
+1. Download `WindowArranger.exe` from [Releases](../../releases) (not code-signed; SmartScreen may warn: *More info → Run anyway*), or build it yourself.
+2. Put it anywhere, e.g. `%LOCALAPPDATA%\Programs\WindowArranger\WindowArranger.exe`, and double-click it. A blue icon appears in the tray.
+3. Optional: tray menu → **Start with Windows**.
+
+## Hotkeys
+
+| Keys | Action |
+|---|---|
+| `Win+Alt+A` | Arrange the current monitor |
+| `Win+Alt+S` | Arrange every monitor |
+| `Win+Alt+Z` | Undo the last arrangement |
+| `Win+Alt+Q` | Toggle auto mode |
+| `Win+Alt+E` | Re-split the current monitor evenly (keeps the side column width) |
+
+Left-click on the tray icon = arrange the current monitor. If another app already owns a hotkey, Window Arranger tells you and the tray menu still works.
+
+## Tray menu
+
+*Arrange current monitor* · *Arrange every monitor* · *Undo* · *Auto arrange* · *Role of &lt;program&gt;* (Main / Normal / Side / Don't arrange / Default) · *Gap between windows* · *Re-split this monitor evenly* · *Forget all learned ratios* · *Language / Ngôn ngữ* (Auto / English / Tiếng Việt) · *Start with Windows* · *Exit*.
+
+The role menu applies to the window you used last.
+
+## How the layout works
+
+Each monitor's layout is a small tree: every node splits its area into cells side by side or stacked, with its own ratios.
+
+- 1 main window: full work area. 2: side by side (stacked on portrait screens). 3: one big cell plus two stacked (three columns on ultra-wide screens). 4 or more: a grid whose row count keeps cells closest to a 1.4 aspect ratio, upper rows getting fewer, wider cells.
+- Side apps take a column of about 24 % on landscape screens (30 % row on portrait).
+- When you drag an edge, Window Arranger finds exactly the divider on that edge in the tree, moves it (each cell keeps at least 10 %), and stores the ratio under a key such as `L:m3` (landscape, three main windows), so the same layout comes back next time.
+
+## Command line
+
+```
+WindowArranger.exe                 start in the tray (single instance)
+WindowArranger.exe --now           arrange the current monitor once and exit
+WindowArranger.exe --all           arrange every monitor once and exit
+WindowArranger.exe --dry [--all]   print the plan (window, role, current and target rectangles) without moving anything
+WindowArranger.exe --lang=en|vi    override the language for this run
+```
+
+## Settings storage
+
+Everything is in `HKCU\Software\SapXepCuaSo`: `Gap`, `Auto`, `Language`, sub-keys `Roles` (per program) and `Weights` (learned ratios). Start-with-Windows uses the value `SapXepCuaSo` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Nothing is written anywhere else.
+
+## Build from source
+
+```powershell
+git clone https://github.com/gabeohp91/window-arranger
+cd window-arranger
+.\build.cmd        # -> WindowArranger.exe
+```
+
+## Uninstall
+
+Tray menu → untick *Start with Windows* → *Exit*, delete `WindowArranger.exe`, and optionally delete the key `HKCU\Software\SapXepCuaSo`.
+
+## Limitations
+
+- Windows only (10/11, .NET Framework 4.x).
+- Windows that cannot be resized, tool windows, always-on-top windows and dialogs are left alone.
+- Elevated (administrator) windows cannot be moved by a normal-rights app; run Window Arranger elevated if you need that.
+
+## License
 
 [MIT](LICENSE) © Nguyễn Duy Tùng ([duytung.vn](https://duytung.vn))
