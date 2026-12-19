@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["layout", "app"]
+
+# Single source of the version number. Crates take it through `version.workspace = true`,
+# the packaging script reads the `version` line right below.
+# Nguồn duy nhất của số phiên bản. Các crate lấy qua `version.workspace = true`,
+# script đóng gói đọc dòng `version` ngay dưới đây.
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

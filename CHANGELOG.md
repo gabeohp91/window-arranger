@@ -1,0 +1,58 @@
+# Nhật ký thay đổi / Changelog
+
+## 1.1.0 — 2026-12-20
+
+Viết lại bằng Rust (như Gõ Việt), bộ xếp thông minh hơn, có cửa sổ Cài đặt.
+Rewritten in Rust (like Gõ Việt), a smarter arranger, and a settings window.
+
+### Thêm / Added
+- Cửa sổ Cài đặt tự vẽ, cùng phong cách với Gõ Việt: thanh bên, 5 trang (Tổng quan, Bố cục, Màn hình, Ứng dụng, Giới thiệu), sáng/tối theo Windows, sắc nét ở mọi tỉ lệ màn hình, dùng được bằng bàn phím (Tab, Space, Enter, Esc). Mở bằng cách chạy lại exe hoặc chọn "Cài đặt…" ở khay.
+  Self-drawn settings window in the Gõ Việt style: sidebar, 5 pages, light/dark, sharp at any scale, keyboard friendly.
+- Hình xem trước bố cục của màn hình đang dùng, cập nhật mỗi giây.
+  Live preview of the current monitor's layout.
+- Hồ sơ khoảng 95 ứng dụng thường gặp (thiết kế, soạn mã, trình duyệt, văn phòng, dòng lệnh, trò chuyện…): mỗi loại có cỡ dễ dùng và vai trò mặc định riêng.
+  Profiles of about 95 common apps with a comfortable size and default role per kind.
+- Chọn kiểu chia bằng chấm điểm: thử nhiều kiểu (cột, hàng, ô chính + cột, ô chính + hàng, lưới) và giữ kiểu hợp nhất với các ứng dụng đang mở.
+  Layout chosen by scoring several shapes against what the open apps need.
+- Giữ chỗ quen: mỗi cửa sổ vào ô gần chỗ nó đang đứng; cửa sổ mới nhận ô còn trống. Bấm sắp xếp lần nữa khi mọi thứ đã đúng chỗ thì cửa sổ đang dùng lên ô đầu.
+  Windows keep their place; a new window takes the free cell; pressing again moves the active window first.
+- Tỉ lệ đã học được nhớ theo nhóm ứng dụng (không chỉ theo hình dạng) và đi theo ứng dụng khi đổi ô.
+  Learned ratios belong to the group of apps and follow each app when cells swap.
+- Học cỡ tối thiểu của từng ứng dụng và chia ô quanh nó.
+  Learns each app's minimum size and lays out around it.
+- Quá nhiều cửa sổ thì cửa sổ dư dùng chung ô cuối (số ô tối đa: Tự động, 3, 4, 6, Tất cả).
+  Extra windows share the last cell (most tiles: auto, 3, 4, 6, all).
+- Phím Win+Alt+W: đổi lần lượt các kiểu chia; dừng ở kiểu nào thì nhớ kiểu đó cho số cửa sổ ấy.
+  Win+Alt+W cycles layouts and remembers the one you stop at.
+- Kéo cạnh cửa sổ khi tự động đang tắt cũng được học ở lần sắp xếp tiếp theo.
+  Edge drags are learned on the next arrange even with auto mode off.
+- Ứng dụng lạ không có nút phóng to được coi là hộp thoại và để yên; tiện ích nhỏ (Máy tính…) mặc định để yên.
+  Unknown apps without a maximize button are left alone, like small tools.
+- Đưa cửa sổ về giữa (Win+Alt+C, menu khay, nút trong Cài đặt): cửa sổ quá to, quá nhỏ, phóng to hay lạc ra ngoài màn hình trở về dạng cửa sổ thường, chiếm 75% diện tích màn hình (chọn được 75%, 60%, 44% tức crop 1,5x, 25%) và nằm giữa. Ứng dụng có cỡ cố định thì giữ cỡ. Cửa sổ được đưa về sẽ được để yên cho tới khi chủ động sắp xếp; Win+Alt+Z trả về như cũ.
+  Bring a window to the middle (Win+Alt+C): back to a normal window, 75% of the screen area (or 60%, 44% = 1.5x crop, 25%), centred; then left alone until arranged on purpose.
+- Tự cứu cửa sổ mới mở to hơn màn hình hoặc lạc ra ngoài (bật sẵn); sau khi cắm, rút màn hình thì mọi cửa sổ bị bỏ lại ngoài màn hình được đưa về.
+  New windows that open bigger than the screen or outside it are brought back by themselves; so are windows left outside after the monitors change.
+- Desktop ảo (Desktop 1, 2, 3…): mỗi desktop giữ bố cục riêng, cửa sổ ở desktop khác không bao giờ bị di chuyển; chuyển cửa sổ sang desktop khác thì desktop cũ tự xếp lại.
+  Virtual desktops: each keeps its own layout; windows on other desktops are never moved.
+- Dàn cửa sổ sang màn hình còn chỗ (bật sẵn): khi sắp xếp mọi màn hình (Win+Alt+S), cửa sổ phải dùng chung ô được chuyển sang màn hình còn trống; cửa sổ đang dùng không bị đổi màn hình.
+  Arranging every monitor spreads windows that would share a cell to monitors with room.
+- Trang Cài đặt "Màn hình": sơ đồ mọi màn hình kèm bố cục từng cái, desktop hiện tại, và các lựa chọn trên.
+  New "Displays" settings page.
+- Tham số `--settings`, `--settings-bg`, `--quit`, `--demo`, `--capture-ui`, `--export-icon`, `--only-title` (chế độ thử).
+  New command-line switches.
+
+### Thay đổi / Changed
+- Cài đặt lưu ở `%APPDATA%\SapXepCuaSo\config.ini`. Lần chạy đầu lấy lại khoảng cách, chế độ tự động, ngôn ngữ và vai trò từ registry của bản 1.0 (khoá cũ không bị xoá). Tỉ lệ đã học của bản 1.0 không mang sang vì nay được nhớ theo nhóm ứng dụng.
+  Settings move to a config file; 1.0 settings are imported once; 1.0 learned ratios are not carried over.
+- Vai trò "Bỏ qua" nay gọi là "Để yên"; "Phụ" nay là "Cột phụ".
+  Role names clarified.
+- Exe tự vẽ biểu tượng; không cần .NET Framework.
+  No .NET Framework needed.
+
+### Giữ nguyên / Kept
+- Phím tắt Win+Alt+A/S/Z/Q/E, tham số `--now`, `--all`, `--dry`, `--lang=en|vi`, mục khởi động `SapXepCuaSo`. Bản 1.0 và 1.1 không chạy cùng lúc (cùng khoá `Local\SapXepCuaSo`).
+
+## 1.0.0 — 2026-12-05
+
+Bản đầu tiên phát hành: một tệp C# dựng bằng `csc.exe`, song ngữ Anh–Việt.
+First release: one C# file built with `csc.exe`, English–Vietnamese.

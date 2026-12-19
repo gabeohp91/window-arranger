@@ -1,0 +1,993 @@
+//! Window Arranger: tiles the windows of each monitor by what every app needs.
+//! Sắp xếp cửa sổ: xếp cửa sổ trên từng màn hình theo nhu cầu của từng ứng dụng.
+//!
+//! Runs in the background with a hidden window, a tray icon, global shortcuts, window-event hooks
+//! and a settings window. Starting the exe again while it runs opens the settings window.
+//! Chạy nền với một cửa sổ ẩn, biểu tượng ở khay, phím tắt toàn cục, móc sự kiện cửa sổ và một cửa
+//! sổ cài đặt. Chạy lại tệp này khi đang chạy thì cửa sổ cài đặt mở ra.
+//!
+//! Command line / Tham số dòng lệnh:
+//!   --settings | --settings-bg   open the settings window (without taking the foreground)
+//!                                mở cửa sổ cài đặt (không giành tiền cảnh)
+//!   --quit                       ask the running copy to exit / bảo bản đang chạy thoát
+//!   --now | --all                arrange the current monitor / every monitor once
+//!                                sắp xếp màn hình đang dùng / mọi màn hình một lần
+//!   --dry [--all]                print the plan, move nothing / in phương án, không di chuyển gì
+//!   --lang=en|vi                 interface language / ngôn ngữ giao diện
+//!   --demo                       settings window with sample data only (no tray, no hooks)
+//!                                chỉ mở cửa sổ cài đặt với dữ liệu mẫu (không khay, không móc)
+//!   --export-icon <folder>       write the .ico files / ghi các tệp .ico
+//!   --capture-ui <folder> [scale]  render the settings pages to .bmp / vẽ các trang cài đặt ra .bmp
+//!   --only-title <prefix>        test mode: only windows whose title starts with the prefix exist,
+//!                                no tray, no shortcuts, nothing saved
+//!                                chế độ thử: chỉ thấy cửa sổ có tiêu đề bắt đầu bằng tiền tố,
+//!                                không khay, không phím tắt, không lưu gì
+
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod arranger;
+mod config;
+mod desktops;
+mod draw;
+mod icon;
+mod lang;
+mod settings;
+mod tray;
+mod ui;
+mod win;
+
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::mem::zeroed;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use layout::Role;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_LBUTTON,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
+    KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MSG, SM_CMONITORS,
+    SW_SHOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+};
+
+use arranger::{Arranger, Rescued};
+use config::Config;
+use lang::{t, Lang};
+use tray::{item, MenuInfo, Tray, WM_TRAY};
+use ui::Page;
+
+const CLASS: &str = "WindowArranger_Hidden";
+const TEST_CLASS: &str = "WindowArranger_Test";
+/// Same name as version 1.0, so the two never run together.
+/// Trùng tên với bản 1.0 để hai bản không bao giờ chạy cùng lúc.
+const MUTEX: &str = "Local\\SapXepCuaSo";
+/// Open the settings window; `wparam` != 0 brings it to the foreground.
+/// Mở cửa sổ cài đặt; `wparam` khác 0 thì đưa lên tiền cảnh.
+const WM_OPEN_SETTINGS: u32 = WM_APP + 3;
+/// Run a command (`wparam` = command code) in the running copy. / Chạy một lệnh trong bản đang chạy.
+const WM_RUN: u32 = WM_APP + 4;
+
+const TIMER_AUTO: usize = 1;
+const TIMER_SETTLE: usize = 2;
+const TIMER_VERIFY: usize = 3;
+const TIMER_MOVED: usize = 4;
+/// Look again at windows brought back to the middle. / Xem lại cửa sổ vừa đưa về giữa.
+const TIMER_BACK: usize = 5;
+/// Look at windows that just appeared. / Xem các cửa sổ vừa hiện.
+const TIMER_FRESH: usize = 6;
+/// After the monitors changed: look for windows left outside. / Sau khi đổi màn hình: tìm cửa sổ bị bỏ ngoài.
+const TIMER_SWEEP: usize = 7;
+
+/// Message Explorer sends when the taskbar is created again. / Thông điệp Explorer phát khi tạo lại thanh tác vụ.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Normal,
+    /// `--demo`: sample data, nothing on the desktop changes. / dữ liệu mẫu, không thay đổi gì trên màn hình.
+    Demo,
+    /// `--only-title`: real arranging, only of test windows. / xếp thật nhưng chỉ cửa sổ thử.
+    Test,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Command {
+    ArrangeHere,
+    ArrangeAll,
+    Undo,
+    ToggleAuto,
+    Equalize,
+    NextLayout,
+    /// Window in front back to a normal window in the middle of the screen.
+    /// Đưa cửa sổ đang ở trước về dạng cửa sổ thường ở giữa màn hình.
+    BringBack,
+}
+
+impl Command {
+    /// Shortcut order: id 1..=7 with Win+Alt+A/S/Z/Q/E/W/C. / Thứ tự phím tắt: mã 1..=7 với Win+Alt+A/S/Z/Q/E/W/C.
+    const ALL: [(Command, u32, &'static str); 7] = [
+        (Command::ArrangeHere, b'A' as u32, "Win+Alt+A"),
+        (Command::ArrangeAll, b'S' as u32, "Win+Alt+S"),
+        (Command::Undo, b'Z' as u32, "Win+Alt+Z"),
+        (Command::ToggleAuto, b'Q' as u32, "Win+Alt+Q"),
+        (Command::Equalize, b'E' as u32, "Win+Alt+E"),
+        (Command::NextLayout, b'W' as u32, "Win+Alt+W"),
+        (Command::BringBack, b'C' as u32, "Win+Alt+C"),
+    ];
+
+    fn code(self) -> usize {
+        Command::ALL.iter().position(|c| c.0 == self).unwrap_or(0) + 1
+    }
+
+    fn from_code(code: usize) -> Option<Command> {
+        Command::ALL.get(code.wrapping_sub(1)).map(|c| c.0)
+    }
+}
+
+struct App {
+    cfg: Config,
+    arr: Arranger,
+    hwnd: HWND,
+    tray: Option<Tray>,
+    mode: Mode,
+    /// Windows just opened, to place once more after they settle. / Cửa sổ vừa mở, đặt lại khi chúng ổn định.
+    pending: Vec<isize>,
+    hooks: Vec<HWINEVENTHOOK>,
+    /// `--demo` keeps its own "start with Windows" flag. / `--demo` giữ cờ khởi động riêng.
+    demo_autostart: bool,
+    /// Windows brought back, to look at again. / Cửa sổ vừa đưa về, chờ xem lại.
+    rescues: Vec<Rescued>,
+    /// Windows that just appeared, to check for size and position. / Cửa sổ vừa hiện, chờ kiểm cỡ và vị trí.
+    fresh: Vec<isize>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static HIDDEN: Cell<isize> = const { Cell::new(0) };
+    /// Window the user just moved or resized. / Cửa sổ người dùng vừa kéo hoặc đổi cỡ.
+    static MOVED: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Zero-terminated UTF-16 string for Windows. / Chuỗi UTF-16 kết thúc bằng 0 cho các hàm Windows.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Borrow the app state; `None` when it is busy (a re-entrant call) or not created.
+/// Mượn trạng thái ứng dụng; `None` khi đang bận (gọi lồng nhau) hoặc chưa tạo.
+fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn hidden() -> HWND {
+    HIDDEN.with(|h| h.get()) as HWND
+}
+
+fn set_timer(id: usize, ms: u32) {
+    let h = hidden();
+    if !h.is_null() {
+        unsafe {
+            SetTimer(h, id, ms, None);
+        }
+    }
+}
+
+fn message_box(text: &str) {
+    let (body, title) = (wide(text), wide(ui::app_name()));
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+        );
+    }
+}
+
+fn notify(text: &str, warning: bool) {
+    if let Some((Some(tray), auto)) = with_app(|a| (a.tray, a.cfg.auto)) {
+        tray.balloon(auto, text, warning);
+    }
+}
+
+/// After every change: save the settings, check moved windows later, update the tray and the
+/// settings window.
+/// Sau mỗi thay đổi: lưu cài đặt, hẹn kiểm lại cửa sổ vừa di chuyển, cập nhật khay và cửa sổ cài đặt.
+fn after_op() {
+    let state = with_app(|a| {
+        if a.cfg.dirty {
+            if a.mode == Mode::Normal {
+                config::save(&a.cfg);
+            }
+            a.cfg.dirty = false;
+        }
+        (
+            a.tray,
+            a.cfg.auto,
+            a.arr.has_placed(),
+            !a.pending.is_empty(),
+            !a.rescues.is_empty(),
+        )
+    });
+    if let Some((tray, auto, placed, pending, rescues)) = state {
+        if let Some(tray) = tray {
+            tray.update(auto);
+        }
+        if placed {
+            set_timer(TIMER_VERIFY, 700);
+        }
+        if pending {
+            set_timer(TIMER_SETTLE, 1500);
+        }
+        if rescues {
+            set_timer(TIMER_BACK, 450);
+        }
+    }
+    settings::refresh();
+}
+
+pub fn run(cmd: Command) {
+    let message = with_app(|a| {
+        if a.mode == Mode::Demo {
+            if cmd == Command::ToggleAuto {
+                a.cfg.auto = !a.cfg.auto;
+            }
+            return None;
+        }
+        match cmd {
+            Command::ArrangeHere => {
+                a.arr.arrange(&mut a.cfg, false, false, true);
+                None
+            }
+            Command::ArrangeAll => {
+                a.arr.arrange(&mut a.cfg, true, false, false);
+                None
+            }
+            Command::Undo => (a.arr.undo() == 0).then(|| t("Nothing to undo", "Không có gì để hoàn tác")),
+            Command::ToggleAuto => {
+                a.cfg.auto = !a.cfg.auto;
+                a.cfg.dirty = true;
+                if a.cfg.auto {
+                    let mon = a.arr.current_monitor();
+                    let added = a.arr.auto_pass(&mut a.cfg, true, false, mon);
+                    a.pending.extend(added);
+                    Some(t("Auto arrange: on", "Tự động sắp xếp: bật"))
+                } else {
+                    Some(t("Auto arrange: off", "Tự động sắp xếp: tắt"))
+                }
+            }
+            Command::Equalize => {
+                a.arr.equalize(&mut a.cfg);
+                None
+            }
+            Command::NextLayout => (!a.arr.next_shape(&mut a.cfg)).then(|| {
+                t(
+                    "No other layout for this number of windows",
+                    "Không có kiểu chia nào khác cho số cửa sổ này",
+                )
+            }),
+            Command::BringBack => {
+                match a.arr.back_target().and_then(|h| a.arr.bring_back(&mut a.cfg, h)) {
+                    Some(job) => {
+                        a.rescues.push(job);
+                        None
+                    }
+                    None => Some(t("No window to bring back", "Không thấy cửa sổ nào để đưa về")),
+                }
+            }
+        }
+    })
+    .flatten();
+    after_op();
+    if let Some(m) = message {
+        notify(m, false);
+    }
+}
+
+/// Change the settings; `relayout` = lay the monitors out again when auto mode is on.
+/// Đổi cài đặt; `relayout` = xếp lại các màn hình khi đang bật tự động.
+pub fn edit_config(f: impl FnOnce(&mut Config), relayout: bool) {
+    with_app(|a| {
+        f(&mut a.cfg);
+        a.cfg.dirty = true;
+        if relayout && a.mode != Mode::Demo && a.cfg.auto {
+            a.arr.auto_pass(&mut a.cfg, true, true, 0);
+        }
+    });
+    after_op();
+}
+
+pub fn set_role(app: &str, role: Option<Role>) {
+    let app = app.to_string();
+    edit_config(
+        move |c| {
+            if !config::valid_name(&app) {
+                return;
+            }
+            match role {
+                Some(r) => {
+                    c.roles.insert(app, r);
+                }
+                None => {
+                    c.roles.remove(&app);
+                }
+            }
+        },
+        true,
+    );
+}
+
+pub fn set_language(l: Lang) {
+    edit_config(|c| c.language = l, false);
+    lang::release();
+    lang::set(l);
+    after_op();
+}
+
+pub fn toggle_autostart() {
+    let mode = with_app(|a| {
+        if a.mode == Mode::Demo {
+            a.demo_autostart = !a.demo_autostart;
+        }
+        a.mode
+    });
+    if mode == Some(Mode::Normal) {
+        config::set_autostart(!config::autostart_on());
+    }
+    settings::refresh();
+}
+
+pub fn open_config_folder() {
+    if with_app(|a| a.mode) != Some(Mode::Normal) {
+        return;
+    }
+    let file = std::path::PathBuf::from(config::path_display());
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let (verb, target) = (wide("open"), wide(&dir.display().to_string()));
+        unsafe {
+            ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOW);
+        }
+    }
+}
+
+/// Data for the settings window. / Dữ liệu cho cửa sổ cài đặt.
+pub fn ui_data() -> Option<ui::UiData> {
+    with_app(|a| {
+        if a.mode == Mode::Demo {
+            let mut d = ui::UiData::sample();
+            d.cfg = a.cfg.clone();
+            d.autostart = a.demo_autostart;
+            return d;
+        }
+        let monitors = unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as usize;
+        let last = a.arr.last_fg;
+        let list = a.arr.screens(&a.cfg);
+        let current = list.iter().position(|s| s.current).unwrap_or(0);
+        let screens: Vec<ui::Preview> = list
+            .iter()
+            .map(|s| {
+                let mut p = match &s.plan {
+                    Some(mp) => ui::Preview::from_plan(s.work, &mp.plan, &mp.tiles, last, monitors),
+                    None => ui::Preview::empty(s.work, monitors),
+                };
+                p.primary = s.primary;
+                p
+            })
+            .collect();
+        ui::UiData {
+            cfg: a.cfg.clone(),
+            autostart: a.mode == Mode::Normal && config::autostart_on(),
+            preview: screens.get(current).cloned(),
+            current_screen: current,
+            screens,
+            desktop: desktops::info(a.arr.desktop()),
+            open: win::open_apps(),
+            last_app: a.arr.last_app().filter(|x| x != "?"),
+            config_path: config::path_display(),
+        }
+    })
+}
+
+fn open_menu(hwnd: HWND) {
+    // Do not hold the state while the menu is open. / Không giữ trạng thái trong lúc menu mở.
+    let Some(info) = with_app(|a| {
+        let app = a.arr.last_app().filter(|x| x != "?" && config::valid_name(x));
+        let (role, overridden, default_role) = match &app {
+            Some(x) => (
+                a.cfg.role_of(x, true),
+                a.cfg.roles.contains_key(x),
+                a.cfg.default_role(x, true),
+            ),
+            None => (Role::Normal, false, Role::Normal),
+        };
+        MenuInfo {
+            auto: a.cfg.auto,
+            app,
+            role,
+            overridden,
+            default_role,
+        }
+    }) else {
+        return;
+    };
+    let role_of = |code: u32| match code {
+        item::ROLE_MAIN => Some(Role::Main),
+        item::ROLE_NORMAL => Some(Role::Normal),
+        item::ROLE_SIDE => Some(Role::Side),
+        _ => Some(Role::Float),
+    };
+    match tray::show_menu(hwnd, &info) {
+        item::ARRANGE => run(Command::ArrangeHere),
+        item::ARRANGE_ALL => run(Command::ArrangeAll),
+        item::NEXT => run(Command::NextLayout),
+        item::RESET => run(Command::Equalize),
+        item::UNDO => run(Command::Undo),
+        item::BACK => run(Command::BringBack),
+        item::AUTO => run(Command::ToggleAuto),
+        code @ (item::ROLE_MAIN | item::ROLE_NORMAL | item::ROLE_SIDE | item::ROLE_FLOAT) => {
+            if let Some(app) = &info.app {
+                set_role(app, role_of(code));
+            }
+        }
+        item::ROLE_DEFAULT => {
+            if let Some(app) = &info.app {
+                set_role(app, None);
+            }
+        }
+        item::SETTINGS => settings::open(Some(Page::Overview), true),
+        item::EXIT => unsafe {
+            DestroyWindow(hwnd);
+        },
+        _ => {}
+    }
+}
+
+fn mouse_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+}
+
+fn on_timer(hwnd: HWND, id: usize) {
+    unsafe {
+        KillTimer(hwnd, id);
+    }
+    match id {
+        TIMER_AUTO => {
+            // Wait until the mouse is released (a window may be dragged). / Đợi thả chuột (có thể đang kéo cửa sổ).
+            if mouse_down() {
+                set_timer(TIMER_AUTO, 300);
+                return;
+            }
+            let done = with_app(|a| {
+                if a.cfg.auto && a.mode != Mode::Demo {
+                    let added = a.arr.auto_pass(&mut a.cfg, true, false, 0);
+                    a.pending.extend(added);
+                }
+            });
+            if done.is_none() {
+                set_timer(TIMER_AUTO, 200);
+                return;
+            }
+        }
+        TIMER_SETTLE => {
+            with_app(|a| {
+                let list = std::mem::take(&mut a.pending);
+                a.arr.settle(&list);
+            });
+        }
+        TIMER_VERIFY => {
+            with_app(|a| a.arr.verify(&mut a.cfg));
+        }
+        TIMER_MOVED => {
+            if mouse_down() {
+                set_timer(TIMER_MOVED, 150);
+                return;
+            }
+            let h = MOVED.with(|m| m.replace(0));
+            if h != 0 {
+                with_app(|a| a.arr.on_user_moved(&mut a.cfg, h));
+            }
+        }
+        TIMER_BACK => {
+            let blocked = with_app(|a| {
+                let mut blocked = false;
+                let mut again = Vec::new();
+                for mut job in std::mem::take(&mut a.rescues) {
+                    let first = !job.again;
+                    blocked |= !a.arr.check_back(&mut job);
+                    // Sent again (it was still maximized): look once more. / Gửi lại (còn phóng to): xem thêm một lần.
+                    if first && job.again {
+                        again.push(job);
+                    }
+                }
+                a.rescues = again;
+                blocked
+            });
+            if blocked == Some(true) {
+                notify(
+                    t(
+                        "That window cannot be moved. It may run as administrator.",
+                        "Không di chuyển được cửa sổ đó. Ứng dụng có thể đang chạy quyền quản trị.",
+                    ),
+                    true,
+                );
+            }
+        }
+        TIMER_FRESH => {
+            with_app(|a| {
+                if a.mode == Mode::Demo {
+                    return;
+                }
+                for h in std::mem::take(&mut a.fresh) {
+                    if let Some(job) = a.arr.check_new(&mut a.cfg, h) {
+                        a.rescues.push(job);
+                    }
+                }
+            });
+        }
+        TIMER_SWEEP => {
+            with_app(|a| {
+                if a.mode != Mode::Demo && a.cfg.rescue_new {
+                    let jobs = a.arr.sweep_lost(&mut a.cfg);
+                    a.rescues.extend(jobs);
+                }
+            });
+        }
+        _ => return,
+    }
+    after_op();
+}
+
+fn on_event(event: u32, hwnd: HWND) {
+    let h = hwnd as isize;
+    let top = || unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT,
+        ) == hwnd
+    };
+    // Busy (inside another operation): assume it matters and look again later.
+    // Đang bận (giữa một thao tác khác): coi như đáng quan tâm và xem lại sau.
+    let auto = || with_app(|a| a.cfg.auto && a.mode != Mode::Demo).unwrap_or(true);
+    match event {
+        EVENT_SYSTEM_FOREGROUND => {
+            with_app(|a| a.arr.note_foreground(hwnd));
+        }
+        EVENT_SYSTEM_MOVESIZEEND => {
+            if auto() {
+                MOVED.with(|m| m.set(h));
+                set_timer(TIMER_MOVED, 120);
+            }
+        }
+        EVENT_OBJECT_LOCATIONCHANGE => {
+            if with_app(|a| a.cfg.auto && a.mode != Mode::Demo && a.arr.location_matters(h)) == Some(true) {
+                set_timer(TIMER_AUTO, 450);
+            }
+        }
+        EVENT_OBJECT_NAMECHANGE => {
+            // A window that gets its title late becomes a real app window only now.
+            // Cửa sổ có tiêu đề muộn chỉ lúc này mới thành cửa sổ ứng dụng thật.
+            if top()
+                && with_app(|a| a.cfg.auto && a.mode != Mode::Demo && !a.arr.known(h)) == Some(true)
+                && win::eligible(hwnd)
+            {
+                set_timer(TIMER_AUTO, 450);
+            }
+        }
+        EVENT_OBJECT_DESTROY => {
+            if with_app(|a| a.cfg.auto && a.arr.known(h)).unwrap_or(true) {
+                set_timer(TIMER_AUTO, 450);
+            }
+        }
+        EVENT_OBJECT_SHOW => {
+            if !top() {
+                return;
+            }
+            // A new window may open too big or outside the screens: look at it once it has settled.
+            // Cửa sổ mới có thể mở quá to hoặc ra ngoài màn hình: xem lại khi nó đã ổn định.
+            let watch = with_app(|a| {
+                let on = a.cfg.rescue_new && a.mode != Mode::Demo;
+                if on && !a.fresh.contains(&h) {
+                    a.fresh.push(h);
+                }
+                (on, a.cfg.auto && a.mode != Mode::Demo)
+            });
+            let (watch, auto) = watch.unwrap_or((false, true));
+            if watch {
+                set_timer(TIMER_FRESH, 700);
+            }
+            if auto {
+                set_timer(TIMER_AUTO, 450);
+            }
+        }
+        _ => {
+            if top() && auto() {
+                set_timer(TIMER_AUTO, 450);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn event_hook(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Only whole windows (OBJID_WINDOW, CHILDID_SELF). / Chỉ cửa sổ nguyên vẹn (OBJID_WINDOW, CHILDID_SELF).
+    if object != 0 || child != 0 || hwnd.is_null() {
+        return;
+    }
+    let raw = hwnd as isize;
+    let _ = catch_unwind(move || on_event(event, raw as HWND));
+}
+
+fn install_hooks() -> Vec<HWINEVENTHOOK> {
+    let ranges = [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
+        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+    ];
+    ranges
+        .iter()
+        .map(|&(from, to)| unsafe {
+            SetWinEventHook(
+                from,
+                to,
+                null_mut(),
+                Some(event_hook),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        })
+        .filter(|h| !h.is_null())
+        .collect()
+}
+
+/// Register the shortcuts; returns the ones taken by another program.
+/// Đăng ký phím tắt; trả về các phím đã bị chương trình khác chiếm.
+fn register_hotkeys(hwnd: HWND) -> Vec<&'static str> {
+    let mut taken = Vec::new();
+    for (i, (_, vk, name)) in Command::ALL.iter().enumerate() {
+        let ok = unsafe { RegisterHotKey(hwnd, i as i32 + 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, *vk) };
+        if ok == 0 {
+            taken.push(*name);
+        }
+    }
+    taken
+}
+
+unsafe extern "system" fn hidden_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match catch_unwind(AssertUnwindSafe(|| handle_hidden(hwnd, msg, wparam, lparam))) {
+        Ok(r) => r,
+        Err(_) => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn handle_hidden(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            match lparam as u32 & 0xFFFF {
+                WM_LBUTTONUP => run(Command::ArrangeHere),
+                WM_RBUTTONUP | WM_CONTEXTMENU => open_menu(hwnd),
+                _ => {}
+            }
+            0
+        }
+        WM_HOTKEY | WM_RUN => {
+            if let Some(cmd) = Command::from_code(wparam) {
+                run(cmd);
+            }
+            0
+        }
+        WM_OPEN_SETTINGS => {
+            settings::open(None, wparam != 0);
+            0
+        }
+        WM_TIMER => {
+            on_timer(hwnd, wparam);
+            0
+        }
+        WM_DISPLAYCHANGE => {
+            set_timer(TIMER_AUTO, 1500);
+            set_timer(TIMER_SWEEP, 2500);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DESTROY => {
+            settings::close();
+            if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
+                for h in app.hooks {
+                    UnhookWinEvent(h);
+                }
+                for i in 0..Command::ALL.len() {
+                    UnregisterHotKey(hwnd, i as i32 + 1);
+                }
+                if app.mode == Mode::Normal {
+                    config::save(&app.cfg);
+                }
+                if let Some(tray) = app.tray {
+                    tray.remove();
+                }
+            }
+            PostQuitMessage(0);
+            0
+        }
+        _ => {
+            let created = TASKBAR_CREATED.load(Ordering::Relaxed);
+            if created != 0 && msg == created {
+                if let Some((Some(tray), auto)) = with_app(|a| (a.tray, a.cfg.auto)) {
+                    tray.add(auto);
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+}
+
+fn find_running() -> HWND {
+    let class = wide(CLASS);
+    unsafe { FindWindowW(class.as_ptr(), null()) }
+}
+
+/// Arrange once without staying in the background (`--now`, `--all`, `--dry`). Nothing is saved.
+/// Sắp xếp một lần rồi thoát (`--now`, `--all`, `--dry`). Không lưu gì.
+fn one_shot(all: bool, dry: bool) {
+    desktops::init();
+    let mut cfg = config::load();
+    let mut arr = Arranger::default();
+    let result = arr.arrange(&mut cfg, all, dry, false);
+    if dry {
+        let out = std::io::stdout();
+        let mut out = out.lock();
+        let desk = desktops::info(arr.desktop()).map(|d| format!(" · {}", d.label())).unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "# {} {} · {} {}{desk}",
+            ui::app_name(),
+            env!("CARGO_PKG_VERSION"),
+            result.len(),
+            t("windows", "cửa sổ")
+        );
+        for (w, r) in &result {
+            let _ = writeln!(
+                out,
+                "{:>6},{:>6} {:>5}x{:<5} {:<22} {:<7} {}",
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                w.app,
+                w.role.code(),
+                w.title
+            );
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+
+    if let Some(code) = args.iter().find_map(|a| a.strip_prefix("--lang=")) {
+        lang::force(code == "vi");
+    }
+    if flag("--export-icon") {
+        let ok = value("--export-icon").is_some_and(|d| icon::export(&d).is_ok());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    if flag("--capture-ui") {
+        let scale = args
+            .iter()
+            .position(|a| a == "--capture-ui")
+            .and_then(|i| args.get(i + 2))
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|s| (0.5..=4.0).contains(s))
+            .unwrap_or(1.5);
+        let ok = value("--capture-ui").is_some_and(|d| settings::capture(&d, scale).is_ok());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    let test_prefix = value("--only-title");
+    let mode = if flag("--demo") {
+        Mode::Demo
+    } else if test_prefix.is_some() {
+        Mode::Test
+    } else {
+        Mode::Normal
+    };
+    if let Some(p) = &test_prefix {
+        let _ = win::ONLY_TITLE.set(p.clone());
+    }
+
+    if mode == Mode::Normal {
+        if flag("--quit") {
+            let h = find_running();
+            if !h.is_null() {
+                unsafe {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                }
+            }
+            return;
+        }
+        let once = flag("--now") || flag("--all") || flag("--dry");
+        if once {
+            let all = flag("--all");
+            let running = find_running();
+            if !flag("--dry") && !running.is_null() {
+                let cmd = if all { Command::ArrangeAll } else { Command::ArrangeHere };
+                unsafe {
+                    PostMessageW(running, WM_RUN, cmd.code(), 0);
+                }
+                return;
+            }
+            if !flag("--lang=en") && !flag("--lang=vi") {
+                lang::set(config::load().language);
+            }
+            one_shot(all, flag("--dry"));
+            return;
+        }
+    }
+
+    unsafe {
+        if mode == Mode::Normal {
+            // Only one copy: two arrangers would fight over the windows. The second copy only asks
+            // the first to open its settings window.
+            // Chỉ một bản chạy: hai bộ xếp sẽ giành nhau cửa sổ. Bản thứ hai chỉ bảo bản đầu mở cửa
+            // sổ cài đặt.
+            let name = wide(MUTEX);
+            let mutex = CreateMutexW(null(), 0, name.as_ptr());
+            if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+                let running = find_running();
+                if running.is_null() {
+                    let cfg = config::load();
+                    lang::set(cfg.language);
+                    message_box(t(
+                        "Window Arranger 1.0 (SapXep.exe) is still running. Exit it from its tray icon, then start this version again.",
+                        "Sắp xếp cửa sổ bản 1.0 (SapXep.exe) đang chạy. Hãy thoát bản đó ở khay hệ thống rồi mở lại bản này.",
+                    ));
+                } else {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(running, &mut pid);
+                    AllowSetForegroundWindow(pid);
+                    PostMessageW(running, WM_OPEN_SETTINGS, !flag("--settings-bg") as usize, 0);
+                }
+                return;
+            }
+        }
+
+        let cfg = match mode {
+            Mode::Normal => config::load(),
+            Mode::Demo => ui::UiData::sample().cfg,
+            Mode::Test => Config::default(),
+        };
+        if !args.iter().any(|a| a.starts_with("--lang=")) {
+            lang::set(cfg.language);
+        }
+
+        let module = GetModuleHandleW(null());
+        let class = wide(if mode == Mode::Test { TEST_CLASS } else { CLASS });
+        let mut wc: WNDCLASSW = zeroed();
+        wc.lpfnWndProc = Some(hidden_proc);
+        wc.hInstance = module;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let title = wide(ui::app_name());
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            module,
+            null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+        HIDDEN.with(|h| h.set(hwnd as isize));
+        let name = wide("TaskbarCreated");
+        TASKBAR_CREATED.store(RegisterWindowMessageW(name.as_ptr()), Ordering::Relaxed);
+
+        let tray = (mode == Mode::Normal).then(|| {
+            let tray = Tray::new(hwnd);
+            tray.add(cfg.auto);
+            tray
+        });
+        let mut app = App {
+            cfg,
+            arr: Arranger::default(),
+            hwnd,
+            tray,
+            mode,
+            pending: Vec::new(),
+            hooks: Vec::new(),
+            demo_autostart: true,
+            rescues: Vec::new(),
+            fresh: Vec::new(),
+        };
+        if mode != Mode::Demo {
+            desktops::init();
+            // Record what is on screen now, move nothing. / Ghi nhận hiện trạng, không di chuyển gì.
+            app.arr.auto_pass(&mut app.cfg, false, false, 0);
+            app.arr.note_foreground(GetForegroundWindow());
+            app.hooks = install_hooks();
+        }
+        if app.cfg.dirty && mode == Mode::Normal {
+            // Settings imported from version 1.0. / Cài đặt vừa lấy từ bản 1.0.
+            config::save(&app.cfg);
+        }
+        app.cfg.dirty = false;
+        let _ = app.hwnd;
+        APP.with(|a| *a.borrow_mut() = Some(app));
+
+        if mode == Mode::Normal {
+            let taken = register_hotkeys(hwnd);
+            if !taken.is_empty() {
+                let text = format!(
+                    "{} {}",
+                    t("Shortcuts used by another program:", "Phím tắt đã bị chương trình khác dùng:"),
+                    taken.join(", ")
+                );
+                notify(&text, true);
+            }
+        }
+        if mode == Mode::Demo {
+            settings::set_quit_on_close(true);
+            settings::open(Some(Page::Overview), !flag("--settings-bg"));
+        } else if flag("--settings") || flag("--settings-bg") {
+            PostMessageW(hwnd, WM_OPEN_SETTINGS, flag("--settings") as usize, 0);
+        }
+
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if mode == Mode::Demo {
+            APP.with(|a| a.borrow_mut().take());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_codes_round_trip() {
+        for (cmd, _, _) in Command::ALL {
+            assert_eq!(Command::from_code(cmd.code()), Some(cmd));
+        }
+        assert_eq!(Command::from_code(0), None);
+        assert_eq!(Command::from_code(7), Some(Command::BringBack));
+        assert_eq!(Command::from_code(8), None);
+    }
+}

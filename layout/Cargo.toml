@@ -1,0 +1,6 @@
+[package]
+name = "layout"
+description = "Window Arranger layout engine (pure Rust) / Bộ máy bố cục của Sắp xếp cửa sổ (Rust thuần)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
