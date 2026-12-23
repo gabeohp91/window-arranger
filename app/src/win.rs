@@ -211,6 +211,22 @@ pub fn app_of(h: HWND) -> String {
     app_cached(h, &mut HashMap::new())
 }
 
+pub fn visible(h: HWND) -> bool {
+    unsafe { IsWindowVisible(h) != 0 }
+}
+
+/// A window of this app, the taskbar, the tray or the desktop.
+/// Cửa sổ của chính phần mềm này, thanh tác vụ, khay hoặc màn hình nền.
+pub fn own_or_shell(h: HWND) -> bool {
+    let c = class(h);
+    pid_of(h) == unsafe { GetCurrentProcessId() }
+        || c == "Progman"
+        || c == "WorkerW"
+        || c.starts_with("Shell_")
+        || c == "NotifyIconOverflowWindow"
+        || c == "TopLevelWindowForOverflowXamlIsland"
+}
+
 pub fn has_max_box(h: HWND) -> bool {
     style(h, false) & WS_MAXIMIZEBOX != 0
 }
@@ -269,6 +285,77 @@ pub fn collect(cfg: &Config, auto: bool) -> Vec<WinInfo> {
             frame: frame_of(h),
             fresh: false,
             desk: if parked { 0 } else { desktops::desktop_of(h) },
+        });
+    }
+    list
+}
+
+/// Why a window is not arranged. / Vì sao một cửa sổ không được xếp.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    /// The user said so for this window. / Người dùng bảo để yên riêng cửa sổ này.
+    Held,
+    /// Just brought to the middle; auto mode waits for the next arrange.
+    /// Vừa được đưa về giữa; chế độ tự động chờ lần sắp xếp kế tiếp.
+    Middle,
+    /// Its app has the role "leave alone". / Ứng dụng của nó có vai trò "để yên".
+    Role,
+    /// Small tool or dialog. / Tiện ích nhỏ hoặc hộp thoại.
+    Small,
+    /// Always on top. / Ghim trên cùng.
+    Pinned,
+    /// Its size cannot be changed. / Không đổi được cỡ.
+    FixedSize,
+    /// Maximized: auto mode waits until it is restored. / Đang phóng to: chế độ tự động chờ tới khi nó thu lại.
+    Zoomed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Skipped {
+    pub h: isize,
+    pub app: String,
+    pub title: String,
+    pub why: Why,
+}
+
+/// Ordinary windows on screen that `collect` leaves out. `mark` = reason known by the arranger.
+/// Các cửa sổ bình thường đang hiện mà `collect` bỏ ra. `mark` = lý do do bộ xếp biết.
+pub fn skipped(cfg: &Config, mark: impl Fn(isize) -> Option<Why>) -> Vec<Skipped> {
+    let mut cache = HashMap::new();
+    let mut list = Vec::new();
+    for h in top_level() {
+        let owned = unsafe { !GetWindow(h, GW_OWNER).is_null() };
+        if owned || !rescuable(h) || iconic(h) {
+            continue;
+        }
+        let title = title(h);
+        if title.is_empty() {
+            continue;
+        }
+        let app = app_cached(h, &mut cache);
+        let why = if let Some(why) = mark(h as isize) {
+            why
+        } else if !resizable(h) {
+            Why::FixedSize
+        } else if style(h, true) & WS_EX_TOPMOST != 0 {
+            Why::Pinned
+        } else if !eligible(h) {
+            continue;
+        } else if cfg.role_of(&app, has_max_box(h)) != Role::Float {
+            if !cfg.auto || !zoomed(h) {
+                continue;
+            }
+            Why::Zoomed
+        } else if cfg.roles.contains_key(&app) {
+            Why::Role
+        } else {
+            Why::Small
+        };
+        list.push(Skipped {
+            h: h as isize,
+            app,
+            title,
+            why,
         });
     }
     list

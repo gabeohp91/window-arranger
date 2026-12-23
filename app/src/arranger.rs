@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::Config;
-use crate::win::{self, WinInfo};
+use crate::win::{self, Skipped, Why, WinInfo};
 
 /// The latest plan of one monitor. / Phương án gần nhất của một màn hình.
 #[derive(Clone)]
@@ -89,6 +89,7 @@ struct Desk {
 /// command starts from the same place as if the undone one had never run.
 /// Trí nhớ bố cục trước một lệnh. Hoàn tác trả lại nó cùng với các cửa sổ, để lệnh kế tiếp bắt đầu y như
 /// khi lệnh vừa hoàn tác chưa từng chạy.
+#[derive(Clone)]
 struct Before {
     /// Ratios and shapes; none once the user asked to forget them.
     /// Tỉ lệ và kiểu chia; không còn khi người dùng đã bảo quên.
@@ -96,7 +97,17 @@ struct Before {
     desks: HashMap<u128, Desk>,
     targets: HashMap<isize, Rect>,
     floating: HashSet<isize>,
+    held: HashSet<isize>,
 }
+
+/// One undo step. / Một bước hoàn tác.
+struct Step {
+    windows: Vec<(isize, WINDOWPLACEMENT)>,
+    before: Before,
+}
+
+/// Undo goes back this many commands. / Hoàn tác lùi được chừng này lệnh.
+const MAX_STEPS: usize = 20;
 
 #[derive(Default)]
 pub struct Arranger {
@@ -112,10 +123,8 @@ pub struct Arranger {
     cur: u128,
     targets: HashMap<isize, Rect>,
     zoomed: HashSet<isize>,
-    undo: Vec<(isize, WINDOWPLACEMENT)>,
-    undo_set: HashSet<isize>,
-    /// Memory to go back to with the windows in `undo`. / Trí nhớ trả lại cùng các cửa sổ trong `undo`.
-    before: Option<Before>,
+    /// Latest step last. / Bước mới nhất ở cuối.
+    undo: Vec<Step>,
     /// Memory at the start of a command that has not changed anything yet.
     /// Trí nhớ lúc bắt đầu một lệnh chưa làm thay đổi gì.
     pending: Option<Before>,
@@ -130,6 +139,8 @@ pub struct Arranger {
     /// Cửa sổ đã được đưa về giữa: chế độ tự động để yên; lần chủ động sắp xếp kế tiếp tính chúng như
     /// mọi cửa sổ khác.
     floating: HashSet<isize>,
+    /// Windows the user told us to leave alone, until they close. / Cửa sổ người dùng bảo để yên, tới khi nó đóng.
+    held: HashSet<isize>,
     /// Automatic rescues so far, per window. / Số lần đã tự cứu, theo cửa sổ.
     tries: HashMap<isize, u8>,
 }
@@ -152,6 +163,25 @@ fn edge_dragged(f: &Rect, t: &Rect) -> bool {
     let moved = [f.x - t.x, f.y - t.y, f.right() - t.right(), f.bottom() - t.bottom()];
     let kept = moved.iter().filter(|d| d.abs() <= 3).count();
     kept >= 2 && ((f.w - t.w).abs() > 12 || (f.h - t.h).abs() > 12)
+}
+
+/// The window is still where `wp` recorded it. / Cửa sổ vẫn ở đúng chỗ mà `wp` đã ghi.
+fn same_place(h: isize, wp: &WINDOWPLACEMENT) -> bool {
+    let mut now: WINDOWPLACEMENT = unsafe { zeroed() };
+    now.length = size_of::<WINDOWPLACEMENT>() as u32;
+    let ok = unsafe { GetWindowPlacement(h as HWND, &mut now) };
+    let (a, b) = (&wp.rcNormalPosition, &now.rcNormalPosition);
+    ok != 0 && now.showCmd == wp.showCmd && (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+}
+
+/// What came of moving a window to the first cell. `Some(role)` = a group with a higher role comes
+/// before its own, so the window only leads the group of that role.
+/// Kết quả đưa một cửa sổ lên ô đầu. `Some(vai trò)` = còn nhóm vai trò cao hơn đứng trước, nên cửa sổ
+/// chỉ đứng đầu nhóm vai trò đó.
+pub enum Lead {
+    Moved(Option<Role>),
+    Already(Option<Role>),
+    NotArranged,
 }
 
 fn foreground_root() -> isize {
@@ -178,6 +208,8 @@ impl Arranger {
         let mut wins = win::collect(cfg, auto);
         self.floating.retain(|h| is_window(*h));
         self.tries.retain(|h, _| is_window(*h));
+        self.held.retain(|h| is_window(*h) && win::visible(*h as HWND));
+        wins.retain(|w| !self.held.contains(&w.h));
         if auto {
             wins.retain(|w| !self.floating.contains(&w.h));
         }
@@ -195,8 +227,8 @@ impl Arranger {
             .iter()
             .map(|w| {
                 let (mw, mh) = match cfg.mins.get(&w.app) {
-                    Some(m) if cfg.respect_min => *m,
-                    _ => (0, 0),
+                    Some(m) => *m,
+                    None => (0, 0),
                 };
                 Tile {
                     id: w.h,
@@ -222,6 +254,7 @@ impl Arranger {
             desks: self.desks.clone(),
             targets: self.targets.clone(),
             floating: self.floating.clone(),
+            held: self.held.clone(),
         });
         self.new_batch = true;
         self.verify_pass = 0;
@@ -229,22 +262,31 @@ impl Arranger {
 
     fn open_batch(&mut self) {
         if self.new_batch {
-            self.undo.clear();
-            self.undo_set.clear();
-            self.before = self.pending.take();
             self.new_batch = false;
+            if let Some(before) = self.pending.take() {
+                self.undo.push(Step {
+                    windows: Vec::new(),
+                    before,
+                });
+                if self.undo.len() > MAX_STEPS {
+                    self.undo.remove(0);
+                }
+            }
         }
     }
 
     fn record_undo(&mut self, h: isize) {
         self.open_batch();
-        if !self.undo_set.insert(h) {
+        let Some(step) = self.undo.last_mut() else {
+            return;
+        };
+        if step.windows.iter().any(|w| w.0 == h) {
             return;
         }
         let mut wp: WINDOWPLACEMENT = unsafe { zeroed() };
         wp.length = size_of::<WINDOWPLACEMENT>() as u32;
         if unsafe { GetWindowPlacement(h as HWND, &mut wp) } != 0 {
-            self.undo.push((h, wp));
+            step.windows.push((h, wp));
         }
     }
 
@@ -420,13 +462,12 @@ impl Arranger {
     // ---------- arranging on request / sắp xếp theo yêu cầu ----------
 
     /// Arrange the current monitor (or all). `dry` = only return the plan, move nothing.
-    /// `promote` = when everything is already in place, pressing again moves the active window to
-    /// the lead cell.
+    /// `lead` = window that takes the first cell of its role.
     /// Sắp xếp màn hình đang dùng (hoặc tất cả). `dry` = chỉ trả phương án, không di chuyển gì.
-    /// `promote` = khi mọi thứ đã đúng chỗ, bấm lần nữa sẽ đưa cửa sổ đang dùng vào ô đầu.
-    pub fn arrange(&mut self, cfg: &mut Config, all: bool, dry: bool, promote: bool) -> Vec<(WinInfo, Rect)> {
+    /// `lead` = cửa sổ được nhận ô đầu trong nhóm vai trò của nó.
+    pub fn arrange(&mut self, cfg: &mut Config, all: bool, dry: bool, lead: Option<isize>) -> Vec<(WinInfo, Rect)> {
         let wins = self.collect(cfg, false);
-        let active = self.active(&wins);
+        let active = lead.or_else(|| self.active(&wins));
         let target = active
             .and_then(|a| wins.iter().find(|w| w.h == a))
             .map(|w| w.mon)
@@ -467,18 +508,12 @@ impl Arranger {
             let same = self.desk_ref().is_some_and(|d| {
                 d.plans.contains_key(&mon) && d.sigs.get(&mon) == Some(&sig(group.iter().map(|w| w.h)))
             });
-            let mut touched = !same;
             if same {
                 for w in &group {
                     let Some(t) = self.targets.get(&w.h).copied() else {
-                        touched = true;
                         continue;
                     };
-                    if w.frame.near(&t, 24) {
-                        continue;
-                    }
-                    touched = true;
-                    if win::zoomed(w.h as HWND) {
+                    if w.frame.near(&t, 24) || win::zoomed(w.h as HWND) {
                         continue;
                     }
                     // Move the divider the user dragged and remember it. / Dịch đường chia người dùng đã kéo và nhớ lại.
@@ -488,16 +523,20 @@ impl Arranger {
                 }
             }
             let mut fit = true;
-            if promote && !touched {
-                if let Some(i) = active.and_then(|a| group.iter().position(|w| w.h == a)) {
-                    let role = group[i].role;
-                    let first = group.iter().position(|w| w.role == role).unwrap_or(i);
-                    if first != i {
-                        let w = group.remove(i);
-                        group.insert(first, w);
-                        fit = false;
-                    }
+            if lead.is_some() {
+                // The others stay near where they are; only the leading window jumps the queue.
+                // Các cửa sổ khác vẫn ở gần chỗ đang đứng; chỉ cửa sổ được đưa lên là vượt hàng.
+                if let Some(mp) = self.plan_monitor(cfg, mon, &group, true) {
+                    let seq: Vec<isize> = mp.plan.order.iter().map(|&i| mp.tiles[i].id).collect();
+                    group.sort_by_key(|w| seq.iter().position(|h| *h == w.h).unwrap_or(usize::MAX));
                 }
+            }
+            if let Some(i) = lead.and_then(|a| group.iter().position(|w| w.h == a)) {
+                let role = group[i].role;
+                let first = group.iter().position(|w| w.role == role).unwrap_or(i);
+                let w = group.remove(i);
+                group.insert(first, w);
+                fit = false;
             }
             self.adopt(mon, &group);
             self.layout_monitor(cfg, mon, group.clone(), fit);
@@ -545,8 +584,12 @@ impl Arranger {
             let ids: Vec<isize> = mp.tiles.iter().map(|t| t.id).collect();
             let mut group = self.group_for(&wins, mon, None);
             group.retain(|w| !w.parked && (ids.contains(&w.h) || app == Some(w.app.as_str())));
-            // Closed windows and those the settings now leave out do not count.
-            // Không tính cửa sổ đã đóng và cửa sổ mà cài đặt nay để ngoài.
+            // A minimized window still has its cell; closed windows and those the settings now leave out
+            // do not count.
+            // Cửa sổ thu nhỏ vẫn có ô của nó; không tính cửa sổ đã đóng và cửa sổ mà cài đặt nay để ngoài.
+            if ids.iter().any(|h| is_window(*h) && win::iconic(*h as HWND)) {
+                continue;
+            }
             let mut old = wins.iter().filter(|w| ids.contains(&w.h)).peekable();
             let intact = old.peek().is_some()
                 && old.all(|w| {
@@ -604,15 +647,23 @@ impl Arranger {
             .collect()
     }
 
-    /// Put back what the last command changed. Returns false when there was nothing to undo.
-    /// Trả lại những gì lệnh gần nhất đã đổi. Trả về false khi không có gì để hoàn tác.
+    /// Put back what the last command changed; again for the one before it. Returns false when there
+    /// was nothing to undo.
+    /// Trả lại những gì lệnh gần nhất đã đổi; gọi nữa thì tới lệnh trước đó. Trả về false khi không có gì
+    /// để hoàn tác.
     pub fn undo(&mut self, cfg: &mut Config) -> bool {
         // The windows just moved must not be put back in their cells by the check that follows a move.
         // Bước kiểm lại sau khi di chuyển không được đặt các cửa sổ này vào ô lần nữa.
         self.placed.clear();
         self.verify_pass = 2;
+        self.new_batch = false;
         let mut done = false;
-        if let Some(before) = self.before.take() {
+        // A step whose windows are all closed or never moved changes nothing: go on to the one before.
+        // Bước mà mọi cửa sổ đã đóng hoặc không hề di chuyển thì không đổi được gì: lùi tiếp bước trước.
+        while !done {
+            let Some(Step { windows, before }) = self.undo.pop() else {
+                break;
+            };
             if let Some((weights, shapes)) = before.learned {
                 if (&weights, &shapes) != (&cfg.weights, &cfg.shapes) {
                     cfg.weights = weights;
@@ -624,13 +675,19 @@ impl Arranger {
             self.desks = before.desks;
             self.targets = before.targets;
             self.floating = before.floating;
-        }
-        for (h, wp) in self.undo.drain(..) {
-            if is_window(h) && unsafe { SetWindowPlacement(h as HWND, &wp) } != 0 {
-                done = true;
+            done |= self.held != before.held;
+            self.held = before.held;
+            for (h, wp) in windows {
+                if is_window(h) {
+                    // A window that never moved (it cannot fit its cell) does not make a step of its own.
+                    // Cửa sổ không hề nhúc nhích (vì không vừa ô) thì không tính là đã lùi được một bước.
+                    done |= !same_place(h, &wp);
+                    unsafe {
+                        SetWindowPlacement(h as HWND, &wp);
+                    }
+                }
             }
         }
-        self.undo_set.clear();
         if cfg.auto {
             // Take the windows as they are now, so that the next pass does not move them again.
             // Ghi nhận các cửa sổ như hiện giờ, để lượt tự xếp kế tiếp không di chuyển chúng lần nữa.
@@ -642,8 +699,8 @@ impl Arranger {
     /// The user asked to forget what was learned: undo must not bring it back.
     /// Người dùng bảo quên những gì đã học: hoàn tác không được đem nó trở lại.
     pub fn forget(&mut self) {
-        if let Some(b) = &mut self.before {
-            b.learned = None;
+        for step in &mut self.undo {
+            step.before.learned = None;
         }
     }
 
@@ -683,7 +740,7 @@ impl Arranger {
         if cfg.auto {
             self.auto_pass(cfg, true, false, mon);
         } else {
-            self.arrange(cfg, false, false, false);
+            self.arrange(cfg, false, false, None);
         }
     }
 
@@ -703,7 +760,7 @@ impl Arranger {
     fn next_shape_now(&mut self, cfg: &mut Config) -> bool {
         let mon = self.current_monitor();
         if !self.desk_ref().is_some_and(|d| d.plans.contains_key(&mon)) {
-            self.arrange(cfg, false, false, false);
+            self.arrange(cfg, false, false, None);
         }
         let Some(mp) = self.desk_ref().and_then(|d| d.plans.get(&mon)) else {
             return false;
@@ -719,9 +776,113 @@ impl Arranger {
         if cfg.auto {
             self.auto_pass(cfg, true, false, mon);
         } else {
-            self.arrange(cfg, false, false, false);
+            self.arrange(cfg, false, false, None);
         }
         true
+    }
+
+    // ---------- one window / một cửa sổ ----------
+
+    /// Window a command about "this window" means: the one in front, or the last one used while the
+    /// user is in this app, the tray or the desktop. None when the one in front cannot be arranged.
+    /// Cửa sổ mà lệnh về "cửa sổ này" nhắm tới: cửa sổ đang ở trước, hoặc cửa sổ vừa dùng khi người dùng
+    /// đang ở phần mềm này, ở khay hay ở màn hình nền. Không có khi cửa sổ đang ở trước không xếp được.
+    pub fn this_window(&self) -> Option<isize> {
+        let fg = foreground_root();
+        if fg != 0 && win::eligible(fg as HWND) {
+            return Some(fg);
+        }
+        let between = fg == 0 || win::own_or_shell(fg as HWND) || win::ONLY_TITLE.get().is_some();
+        if between && self.last_fg != 0 && is_window(self.last_fg) {
+            return Some(self.last_fg);
+        }
+        // Test mode: the test windows never take the foreground. / Chế độ thử: cửa sổ thử không bao giờ lên tiền cảnh.
+        win::ONLY_TITLE.get()?;
+        win::windows().into_iter().find(|h| win::eligible(*h)).map(|h| h as isize)
+    }
+
+    /// Give a window the first cell of its role on its monitor. 
+    /// Cho một cửa sổ nhận ô đầu trong nhóm vai trò của nó trên màn hình của nó. 
+    pub fn promote(&mut self, cfg: &mut Config, h: isize) -> Lead {
+        let wins = self.collect(cfg, false);
+        let Some(me) = wins.iter().find(|w| w.h == h) else {
+            return Lead::NotArranged;
+        };
+        let group = self.group_for(&wins, me.mon, None);
+        let first = group.iter().find(|w| w.role == me.role).map(|w| w.h);
+        let behind = group.iter().any(|w| w.role < me.role).then_some(me.role);
+        // Already first and in its cell. / Đã đứng đầu và đang ở đúng ô.
+        if first == Some(h) && self.targets.get(&h).is_some_and(|t| me.frame.near(t, 24)) {
+            return Lead::Already(behind);
+        }
+        self.arrange(cfg, false, false, Some(h));
+        Lead::Moved(behind)
+    }
+
+    /// Unknown to auto mode on purpose: held, brought to the middle, or its app is left alone.
+    /// Chế độ tự động cố ý không biết tới: đang để yên, vừa đưa về giữa, hoặc ứng dụng của nó được để yên.
+    pub fn ignored(&self, cfg: &Config, h: isize) -> bool {
+        self.held.contains(&h)
+            || self.floating.contains(&h)
+            || cfg.role_of(&win::app_of(h as HWND), win::has_max_box(h as HWND)) == Role::Float
+    }
+
+    /// A window was hidden, as apps that close to the tray do: for the user it has closed.
+    /// Một cửa sổ vừa bị ẩn, như các ứng dụng đóng xuống khay: với người dùng thì nó đã đóng.
+    pub fn note_hidden(&mut self, h: isize) {
+        if self.held.contains(&h) && !win::visible(h as HWND) {
+            self.held.remove(&h);
+        }
+    }
+
+    pub fn is_held(&self, h: isize) -> bool {
+        self.held.contains(&h)
+    }
+
+    /// Leave a window alone until it closes, or let it be arranged again. One undo step.
+    /// Để yên một cửa sổ tới khi nó đóng, hoặc cho xếp lại. Tính là một bước hoàn tác.
+    pub fn hold(&mut self, cfg: &mut Config, h: isize, on: bool) {
+        self.start_batch(cfg);
+        self.open_batch();
+        self.hold_batch = true;
+        self.floating.remove(&h);
+        if on {
+            self.held.insert(h);
+            self.targets.remove(&h);
+            self.placed.retain(|x| *x != h);
+            for desk in self.desks.values_mut() {
+                for list in desk.order.values_mut() {
+                    list.retain(|x| *x != h);
+                }
+                // Its cell belongs to nobody now. / Ô của nó giờ không thuộc về cửa sổ nào.
+                for t in desk.plans.values_mut().flat_map(|p| p.tiles.iter_mut()) {
+                    if t.id == h {
+                        t.id = 0;
+                    }
+                }
+            }
+        } else {
+            self.held.remove(&h);
+        }
+        if cfg.auto {
+            self.auto_pass(cfg, true, false, 0);
+        }
+        self.hold_batch = false;
+    }
+
+    /// Windows on screen that are not arranged, and why. / Các cửa sổ đang hiện mà không được xếp, và lý do.
+    pub fn skipped(&self, cfg: &Config) -> Vec<Skipped> {
+        let mut list = win::skipped(cfg, |h| {
+            if self.held.contains(&h) {
+                Some(Why::Held)
+            } else if cfg.auto && self.floating.contains(&h) {
+                Some(Why::Middle)
+            } else {
+                None
+            }
+        });
+        list.truncate(60);
+        list
     }
 
     // ---------- bringing windows back / đưa cửa sổ về ----------
@@ -885,7 +1046,7 @@ impl Arranger {
         if cfg.auto && !self.floating.contains(&h) && self.known(h) && self.targets.contains_key(&h) {
             return None;
         }
-        if cfg.roles.get(&win::app_of(hw)) == Some(&Role::Float) {
+        if self.held.contains(&h) || cfg.roles.get(&win::app_of(hw)) == Some(&Role::Float) {
             return None;
         }
         self.broken(hw, seen).then(|| self.bring_back(cfg, h, false)).flatten()
@@ -987,7 +1148,11 @@ impl Arranger {
         for w in &mut wins {
             w.fresh = added.contains(&w.h);
         }
-        self.start_batch(cfg);
+        // Nothing to place: later touch-ups still belong to the step before.
+        // Không có gì để đặt: việc chỉnh lại sau đó vẫn thuộc bước trước.
+        if !changed.is_empty() {
+            self.start_batch(cfg);
+        }
         for mon in changed {
             if force_all || !win::is_fullscreen(mon) {
                 self.relayout(cfg, mon, &wins, true);
@@ -999,6 +1164,9 @@ impl Arranger {
     /// Newly opened apps often resize themselves after appearing: place them once more.
     /// Ứng dụng mới mở thường tự đặt lại kích thước sau khi hiện: đặt lại một lần nữa.
     pub fn settle(&mut self, hs: &[isize]) {
+        // Part of the arrange that placed them, not an undo step of its own.
+        // Thuộc về lần xếp đã đặt chúng, không phải một bước hoàn tác riêng.
+        self.new_batch = false;
         for &h in hs {
             let hw = h as HWND;
             if let (true, Some(t)) = (is_window(h), self.targets.get(&h).copied()) {
@@ -1021,6 +1189,7 @@ impl Arranger {
     /// chia lại màn hình quanh nó.
     pub fn verify(&mut self, cfg: &mut Config) {
         let list = std::mem::take(&mut self.placed);
+        self.new_batch = false;
         if self.verify_pass >= 2 {
             return;
         }
@@ -1046,7 +1215,7 @@ impl Arranger {
             }
             let at_corner = (f.x - t.x).abs() <= 3 && (f.y - t.y).abs() <= 3;
             let (wide, tall) = (f.w > t.w + 6, f.h > t.h + 6);
-            if !cfg.respect_min || !at_corner || !(wide || tall) {
+            if !at_corner || !(wide || tall) {
                 continue;
             }
             let mon = win::monitor_of(hw);

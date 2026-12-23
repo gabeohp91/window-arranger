@@ -8,7 +8,20 @@ use std::path::PathBuf;
 
 use layout::{profiles, Kind, Options, Role, Weights};
 
+use crate::keys::{Command, Hotkey};
 use crate::lang::Lang;
+
+/// How the cells are chosen: one choice for the user, two switches for the engine.
+/// Cách chia ô: một lựa chọn cho người dùng, hai công tắc cho bộ máy.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    /// Layout and cell sizes follow the open apps. / Kiểu chia và cỡ ô theo các ứng dụng đang mở.
+    ByApp,
+    /// Layout follows the apps, cells of equal size. / Kiểu chia theo ứng dụng, các ô bằng nhau.
+    Even,
+    /// Always the same layout for a number of windows. / Mỗi số cửa sổ luôn một kiểu chia.
+    Fixed,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -20,7 +33,6 @@ pub struct Config {
     pub smart_shape: bool,
     pub smart_ratio: bool,
     pub keep_position: bool,
-    pub respect_min: bool,
     /// Leave small tools and dialog-like windows alone.
     /// Để yên các tiện ích nhỏ và cửa sổ kiểu hộp thoại.
     pub skip_small: bool,
@@ -45,6 +57,9 @@ pub struct Config {
     pub mins: BTreeMap<String, (i32, i32)>,
     /// Shape the user picked for a window count. / Kiểu chia người dùng đã chọn cho một số cửa sổ.
     pub shapes: BTreeMap<String, String>,
+    /// Shortcuts the user changed, by command name; `None` = switched off.
+    /// Phím tắt người dùng đã đổi, theo tên lệnh; `None` = đã tắt.
+    pub keys: BTreeMap<String, Option<Hotkey>>,
     /// Changed since the last save (not written to the file). / Đã đổi từ lần lưu trước (không ghi vào tệp).
     pub dirty: bool,
 }
@@ -58,7 +73,6 @@ impl Default for Config {
             smart_shape: true,
             smart_ratio: true,
             keep_position: true,
-            respect_min: true,
             skip_small: true,
             max_tiles: 0,
             spread: true,
@@ -68,6 +82,7 @@ impl Default for Config {
             weights: Weights::new(),
             mins: BTreeMap::new(),
             shapes: BTreeMap::new(),
+            keys: BTreeMap::new(),
             dirty: false,
         }
     }
@@ -107,9 +122,22 @@ impl Config {
             smart_shape: self.smart_shape,
             smart_ratio: self.smart_ratio,
             keep_position: self.keep_position,
-            respect_min: self.respect_min,
+            respect_min: true,
             max_tiles: self.max_tiles,
         }
+    }
+
+    pub fn style(&self) -> Style {
+        match (self.smart_shape, self.smart_ratio) {
+            (true, true) => Style::ByApp,
+            (true, false) => Style::Even,
+            _ => Style::Fixed,
+        }
+    }
+
+    pub fn set_style(&mut self, s: Style) {
+        self.smart_shape = s != Style::Fixed;
+        self.smart_ratio = s == Style::ByApp;
     }
 
     /// Share of the screen for a window brought back. / Phần màn hình dành cho cửa sổ được đưa về.
@@ -148,7 +176,6 @@ pub fn parse(text: &str) -> Config {
             "smart_shape" => c.smart_shape = on,
             "smart_ratio" => c.smart_ratio = on,
             "keep_position" => c.keep_position = on,
-            "respect_min" => c.respect_min = on,
             "skip_small" => c.skip_small = on,
             "max_tiles" => c.max_tiles = value.parse::<usize>().unwrap_or(0).min(99),
             "spread" => c.spread = on,
@@ -199,6 +226,16 @@ pub fn parse(text: &str) -> Config {
                     }
                 }
             }
+            "key" => {
+                // key=<command>|<combination, empty = off>
+                if let Some((id, combo)) = value.split_once('|') {
+                    let (id, combo) = (id.trim(), combo.trim());
+                    let key = Hotkey::parse(combo);
+                    if Command::ALL.iter().any(|x| x.1 == id) && (combo.is_empty() || key.is_some()) {
+                        c.keys.insert(id.to_string(), key);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -208,14 +245,13 @@ pub fn parse(text: &str) -> Config {
 pub fn to_text(c: &Config) -> String {
     let n = |b: bool| if b { 1 } else { 0 };
     let mut s = format!(
-        "auto={}\ngap={}\nlanguage={}\nsmart_shape={}\nsmart_ratio={}\nkeep_position={}\nrespect_min={}\nskip_small={}\nmax_tiles={}\nspread={}\nrescue_pct={}\nrescue_new={}\n",
+        "auto={}\ngap={}\nlanguage={}\nsmart_shape={}\nsmart_ratio={}\nkeep_position={}\nskip_small={}\nmax_tiles={}\nspread={}\nrescue_pct={}\nrescue_new={}\n",
         n(c.auto),
         c.gap,
         c.language.code(),
         n(c.smart_shape),
         n(c.smart_ratio),
         n(c.keep_position),
-        n(c.respect_min),
         n(c.skip_small),
         c.max_tiles,
         n(c.spread),
@@ -234,6 +270,9 @@ pub fn to_text(c: &Config) -> String {
     }
     for (sig, id) in &c.shapes {
         s.push_str(&format!("shape={sig}|{id}\n"));
+    }
+    for (id, key) in &c.keys {
+        s.push_str(&format!("key={id}|{}\n", key.map(|k| k.to_string()).unwrap_or_default()));
     }
     s
 }
@@ -432,7 +471,6 @@ mod tests {
             smart_shape: false,
             smart_ratio: false,
             keep_position: false,
-            respect_min: false,
             skip_small: false,
             max_tiles: 4,
             spread: false,
@@ -452,7 +490,11 @@ mod tests {
         );
         c.mins.insert("zalo.exe".into(), (800, 600));
         c.shapes.insert("L:m3s0".into(), "m3c".into());
+        c.keys.insert("undo".into(), Hotkey::parse("Ctrl+Alt+U"));
+        c.keys.insert("auto".into(), None);
         assert_eq!(parse(&to_text(&c)), c);
+        // Unknown commands and unusable keys keep the default. / Lệnh lạ và phím không dùng được thì giữ mặc định.
+        assert!(parse("key=fly|Win+Alt+X\nkey=undo|A\nkey=auto\n").keys.is_empty());
         let default = Config::default();
         assert_eq!(parse(&to_text(&default)), default);
     }

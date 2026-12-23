@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::icon::{make_hicon, render};
+use crate::keys::Command;
 use crate::lang::t;
 use crate::ui::{app_name, role_name};
 use crate::wide;
@@ -35,6 +36,8 @@ pub mod item {
     pub const UNDO: u32 = 5;
     pub const AUTO: u32 = 6;
     pub const BACK: u32 = 7;
+    pub const PROMOTE: u32 = 8;
+    pub const HOLD: u32 = 9;
     pub const ROLE_MAIN: u32 = 20;
     pub const ROLE_NORMAL: u32 = 21;
     pub const ROLE_SIDE: u32 = 22;
@@ -132,6 +135,11 @@ impl Tray {
 
 /// What the menu needs to know. / Những gì menu cần biết.
 pub struct MenuInfo {
+    /// Shortcut of every command, in `Command::ALL` order. / Phím tắt của từng lệnh, theo thứ tự `Command::ALL`.
+    pub keys: [String; 9],
+    /// The last used window is left alone; none when there is no such window.
+    /// Cửa sổ vừa dùng đang được để yên; không có khi chưa có cửa sổ nào.
+    pub held: Option<bool>,
     pub auto: bool,
     /// App of the last used window. / Ứng dụng của cửa sổ vừa dùng.
     pub app: Option<String>,
@@ -164,50 +172,52 @@ pub fn show_menu(hwnd: HWND, info: &MenuInfo) -> u32 {
         let line = || {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         };
-        add(
-            menu,
+        let command = |code: u32, cmd: Command, text: &str, checked: bool| {
+            add(menu, code, text, &info.keys[cmd.code() - 1], checked);
+        };
+        command(
             item::ARRANGE,
+            Command::ArrangeHere,
             t("Arrange current monitor", "Sắp xếp màn hình đang dùng"),
-            "Win+Alt+A",
             false,
         );
-        add(
-            menu,
-            item::ARRANGE_ALL,
-            t("Arrange every monitor", "Sắp xếp mọi màn hình"),
-            "Win+Alt+S",
-            false,
-        );
-        add(
-            menu,
+        command(item::ARRANGE_ALL, Command::ArrangeAll, Command::ArrangeAll.name(), false);
+        command(
             item::NEXT,
+            Command::NextLayout,
             t("Try another layout", "Đổi sang kiểu chia khác"),
-            "Win+Alt+W",
             false,
         );
-        add(
-            menu,
+        command(
             item::RESET,
+            Command::Equalize,
             t("Reset this monitor's ratios", "Đặt lại tỉ lệ màn hình này"),
-            "Win+Alt+E",
             false,
         );
-        add(menu, item::UNDO, t("Undo", "Hoàn tác"), "Win+Alt+Z", false);
+        command(item::UNDO, Command::Undo, Command::Undo.name(), false);
+        command(item::AUTO, Command::ToggleAuto, t("Auto arrange", "Tự động sắp xếp"), info.auto);
         line();
-        add(
-            menu,
+        // About the window used last. / Về cửa sổ vừa dùng.
+        command(
             item::BACK,
+            Command::BringBack,
             t("Bring the last window to the middle", "Đưa cửa sổ vừa dùng về giữa"),
-            "Win+Alt+C",
             false,
         );
-        add(
-            menu,
-            item::AUTO,
-            t("Auto arrange", "Tự động sắp xếp"),
-            "Win+Alt+Q",
-            info.auto,
-        );
+        if let Some(held) = info.held {
+            command(
+                item::PROMOTE,
+                Command::Promote,
+                t("Move the last window to the first cell", "Đưa cửa sổ vừa dùng lên ô đầu"),
+                false,
+            );
+            command(
+                item::HOLD,
+                Command::Hold,
+                t("Leave the last window alone", "Để yên cửa sổ vừa dùng"),
+                held,
+            );
+        }
         match &info.app {
             Some(app) => {
                 let roles = CreatePopupMenu();

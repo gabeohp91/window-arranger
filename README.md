@@ -4,10 +4,10 @@
 
 Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, nằm ở khay hệ thống. App giữ cửa sổ trên mọi màn hình luôn xếp gọn cạnh nhau. Mỗi khi bạn mở, đóng, thu nhỏ hay chuyển một cửa sổ, màn hình tự xếp lại. App biết từng loại ứng dụng cần bao nhiêu chỗ, nhớ tỉ lệ chia bạn đã kéo, và đưa được cửa sổ quá to, quá nhỏ hay bị lạc ra ngoài màn hình về giữa.
 
-- Một tệp exe khoảng 860 KB, viết bằng Rust, gọi thẳng Win32: không cần runtime, bộ cài hay quyền quản trị, không chèn mã vào ứng dụng khác.
+- Một tệp exe khoảng 930 KB, viết bằng Rust, gọi thẳng Win32: không cần runtime, bộ cài hay quyền quản trị, không chèn mã vào ứng dụng khác.
 - Hỗ trợ nhiều màn hình với độ phóng khác nhau, màn hình ngang, dọc và siêu rộng, cùng desktop ảo của Windows (Desktop 1, 2, 3…).
 - Có cửa sổ Cài đặt tự vẽ, chế độ sáng và tối theo Windows, song ngữ Việt – Anh.
-- Phiên bản 1.2.0 · Giấy phép MIT.
+- Phiên bản 1.3.0 · Giấy phép MIT.
 
 ## Mục lục
 
@@ -27,9 +27,9 @@ Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, nằm ở khay
 
 - **Chế độ tự động:** một màn hình được xếp lại khi tập cửa sổ trên đó thay đổi. App toàn màn hình (game, video) không bao giờ bị động vào.
 - **Chọn kiểu chia bằng chấm điểm:** app thử nhiều kiểu (cột, hàng, ô chính kèm cột, ô chính kèm hàng, lưới) rồi giữ kiểu hợp nhất với các ứng dụng đang mở. Khoảng 95 ứng dụng thường gặp (thiết kế, soạn mã, trình duyệt, văn phòng, dòng lệnh, trò chuyện…) đã có sẵn hồ sơ: cỡ dễ dùng và vai trò mặc định.
-- **Giữ chỗ quen:** mỗi cửa sổ vào ô gần chỗ nó đang đứng, cửa sổ mới nhận ô còn trống. Khi mọi thứ đã đúng chỗ, bấm sắp xếp thêm lần nữa thì cửa sổ đang dùng lên ô đầu.
+- **Giữ chỗ quen:** mỗi cửa sổ vào ô gần chỗ nó đang đứng, cửa sổ mới nhận ô còn trống. Bấm sắp xếp thêm lần nữa không làm cửa sổ đổi chỗ; muốn cửa sổ đang dùng vào ô đầu thì bấm `Win+Alt+X`.
 - **Nhớ tỉ lệ chia:** kéo cạnh một cửa sổ đã xếp thì chỉ đường chia ở cạnh đó dịch theo. Tỉ lệ mới được nhớ theo nhóm ứng dụng và đi theo ứng dụng khi đổi ô. App cũng học cỡ tối thiểu của từng ứng dụng và chia ô quanh cỡ đó.
-- **Đưa về giữa** (`Win+Alt+C`): cửa sổ quá to, quá nhỏ, đang phóng to hay lạc ra ngoài màn hình trở về dạng cửa sổ thường, nằm giữa màn hình và ở trên các cửa sổ khác. Cỡ đang vừa thì giữ nguyên; quá to hoặc quá nhỏ thì đổi về tối đa 75% diện tích màn hình (có thể chọn 60%, 44% hoặc 25%). Chế độ tự động để yên cửa sổ đó cho tới lần bạn bấm sắp xếp, khi đó nó vào ô như mọi cửa sổ khác. `Win+Alt+Z` trả cửa sổ về như cũ.
+- **Đưa về giữa** (`Win+Alt+C`): cửa sổ quá to, quá nhỏ, đang phóng to hay lạc ra ngoài màn hình trở về dạng cửa sổ thường, nằm giữa màn hình và ở trên các cửa sổ khác. Cỡ đang vừa thì giữ nguyên; quá to hoặc quá nhỏ thì đổi về tối đa 75% diện tích màn hình (có thể chọn 60% hoặc 44%). Chế độ tự động để yên cửa sổ đó cho tới lần bạn bấm sắp xếp, khi đó nó vào ô như mọi cửa sổ khác. `Win+Alt+Z` trả cửa sổ về như cũ.
 - **Tự cứu cửa sổ:** cửa sổ mới mở to hơn màn hình hoặc nằm ngoài màn hình được đưa về; cửa sổ bị khuất cũng vậy khi bạn mở lại hoặc chuyển sang nó. Sau khi cắm hay rút màn hình, cửa sổ bị bỏ lại bên ngoài cũng được đưa về.
 - **Desktop ảo:** mỗi desktop giữ bố cục riêng, cửa sổ ở desktop khác không bao giờ bị di chuyển.
 - **Dàn sang màn hình còn chỗ:** khi bấm sắp xếp mọi màn hình, cửa sổ lẽ ra phải dùng chung ô được chuyển sang màn hình còn trống. Cửa sổ bạn đang dùng thì không bị đổi màn hình.
@@ -38,7 +38,9 @@ Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, nằm ở khay
   - *Bình thường*: chia chung vùng chính.
   - *Cột phụ*: vào cột hẹp bên cạnh, hoặc hàng dưới trên màn hình dọc. Mặc định cho các ứng dụng trò chuyện, nghe nhạc.
   - *Để yên*: không bao giờ bị sắp xếp.
-- **Hoàn tác** (`Win+Alt+Z`): trả lại vị trí cửa sổ cùng tỉ lệ và kiểu chia trước lệnh gần nhất.
+- **Để yên một cửa sổ** (`Win+Alt+V`): riêng cửa sổ đó không bị sắp xếp nữa, tới khi nó đóng, ẩn xuống khay, app thoát hoặc bạn bấm lại. Trang Ứng dụng liệt kê mọi cửa sổ không được xếp kèm lý do.
+- **Hoàn tác** (`Win+Alt+Z`): trả lại vị trí cửa sổ cùng tỉ lệ và kiểu chia trước lệnh gần nhất; bấm tiếp để lùi thêm, tối đa 20 bước.
+- **Phím tắt đổi được:** đổi hoặc tắt từng phím trong cửa sổ Cài đặt.
 - Không giành tiêu điểm: không kích hoạt cửa sổ nào, chỉ lệnh đưa về giữa mới đưa cửa sổ lên trên. Không bị treo khi một ứng dụng phản hồi chậm. Bù viền trong suốt của Windows 10/11 để khoảng cách giữa các ô thật sự đều nhau.
 
 ## Cài đặt
@@ -58,20 +60,23 @@ Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, nằm ở khay
 | `Win+Alt+W` | Đổi lần lượt các kiểu chia; dừng ở kiểu nào thì nhớ kiểu đó |
 | `Win+Alt+E` | Đặt lại tỉ lệ của màn hình đang dùng |
 | `Win+Alt+C` | Đưa cửa sổ vừa dùng về giữa |
-| `Win+Alt+Z` | Hoàn tác lần xếp hoặc lần đưa về gần nhất |
+| `Win+Alt+X` | Đưa cửa sổ đang dùng lên ô đầu |
+| `Win+Alt+V` | Để yên cửa sổ đang dùng, bấm lại thì xếp trở lại |
+| `Win+Alt+Z` | Hoàn tác, bấm tiếp để lùi thêm |
 | `Win+Alt+Q` | Bật/tắt chế độ tự động |
 
-Nếu ứng dụng khác đã chiếm một phím tắt, Window Arranger sẽ báo; menu khay và cửa sổ Cài đặt vẫn dùng bình thường.
+Đây là phím mặc định, đổi được ở trang **Phím tắt** của cửa sổ Cài đặt. Nếu ứng dụng khác đã chiếm một phím, Window Arranger sẽ báo và ghi rõ ở trang đó; menu khay và cửa sổ Cài đặt vẫn dùng bình thường.
 
 ## Cửa sổ Cài đặt và menu khay
 
-Chạy lại exe khi app đang chạy, hoặc chọn *Cài đặt…* ở menu khay, để mở cửa sổ Cài đặt. Cửa sổ có 5 trang:
+Chạy lại exe khi app đang chạy, hoặc chọn *Cài đặt…* ở menu khay, để mở cửa sổ Cài đặt. Cửa sổ có 6 trang:
 
 - **Tổng quan:** hình xem trước bố cục màn hình đang dùng, các nút sắp xếp, khoảng cách giữa cửa sổ (0 / 4 / 8 / 16 px), ngôn ngữ, khởi động cùng Windows.
-- **Bố cục:** chọn kiểu chia theo ứng dụng, chia kích thước theo loại ứng dụng, giữ chỗ quen, tôn trọng cỡ tối thiểu, để yên tiện ích nhỏ, số cửa sổ xếp cạnh nhau, xoá những gì đã học, kèm hình xem trước.
+- **Bố cục:** cách chia ô (theo ứng dụng, ô đều nhau, cố định), giữ chỗ quen, để yên tiện ích nhỏ, số cửa sổ xếp cạnh nhau, xoá những gì đã học, kèm hình xem trước.
 - **Màn hình:** sơ đồ mọi màn hình kèm bố cục từng cái, desktop hiện tại, dàn sang màn hình còn chỗ, cỡ khi đưa về giữa, tự cứu cửa sổ.
-- **Ứng dụng:** vai trò của từng chương trình.
-- **Giới thiệu:** phiên bản và phím tắt.
+- **Ứng dụng:** vai trò của từng chương trình; danh sách cửa sổ không được xếp và lý do.
+- **Phím tắt:** đổi, tắt hoặc trả từng phím về mặc định.
+- **Giới thiệu:** phiên bản, nơi lưu cài đặt và vài lưu ý.
 
 Khi tắt chế độ tự động, đổi cài đặt bố cục thì các màn hình đã xếp và chưa bị xáo trộn đổi theo ngay; không thì app nhắc bấm sắp xếp.
 
@@ -99,7 +104,7 @@ WindowArranger.exe --demo          mở cửa sổ Cài đặt với dữ liệu
 
 ## Nơi lưu cài đặt
 
-- **Cài đặt:** `%APPDATA%\SapXepCuaSo\config.ini`, là tệp văn bản thường, gồm các lựa chọn, vai trò theo chương trình, tỉ lệ đã học và cỡ tối thiểu đã học.
+- **Cài đặt:** `%APPDATA%\SapXepCuaSo\config.ini`, là tệp văn bản thường, gồm các lựa chọn, phím tắt đã đổi, vai trò theo chương trình, tỉ lệ đã học và cỡ tối thiểu đã học.
 - **Khởi động cùng Windows:** giá trị `SapXepCuaSo` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 - Bản 1.0 lưu cài đặt ở `HKCU\Software\SapXepCuaSo`. Từ bản 1.1, app chỉ đọc khoá này một lần và không xoá nó.
 
@@ -143,10 +148,10 @@ Mã gồm hai crate:
 
 An automatic **window tiler for Windows 10/11** that sits in the system tray. It keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. It knows how much room each kind of app needs, remembers the splits you drag, and brings back windows that are too big, too small or lost off-screen.
 
-- One exe of about 860 KB, written in Rust on plain Win32: no runtime, no installer, no admin rights, no hooks injected into other apps.
+- One exe of about 930 KB, written in Rust on plain Win32: no runtime, no installer, no admin rights, no hooks injected into other apps.
 - Multi-monitor and mixed-DPI aware, landscape, portrait and ultra-wide screens, and Windows virtual desktops (Desktop 1, 2, 3…).
 - A self-drawn settings window, light and dark following Windows, English and Vietnamese.
-- Version 1.2.0 · MIT License.
+- Version 1.3.0 · MIT License.
 
 ## Contents
 
@@ -166,9 +171,9 @@ An automatic **window tiler for Windows 10/11** that sits in the system tray. It
 
 - **Auto mode:** a monitor is re-tiled whenever its set of windows changes. Full-screen apps (games, videos) are never disturbed.
 - **Layout chosen by scoring:** several shapes (columns, rows, main area plus column, main area plus row, grid) are tried and the one that best fits the open apps wins. About 95 common apps (design, coding, browsers, office, terminals, chat…) come with a profile: a comfortable size and a default role.
-- **Windows keep their place:** each window takes the cell nearest to where it is; a new window takes the free cell. Arrange again when everything is in place and the active window moves to the first cell.
+- **Windows keep their place:** each window takes the cell nearest to where it is; a new window takes the free cell. Arranging again does not move anything; press `Win+Alt+X` to give the window in use the first cell.
 - **Learns your splits:** drag the edge of a tiled window and only the divider on that edge moves. The ratio is remembered for that group of apps and follows each app when cells swap. Each app's minimum size is learned too, and the layout works around it.
-- **Bring to the middle** (`Win+Alt+C`): a window that is too big, too small, maximized or lost off-screen goes back to a normal window, centred and above the others. A handy size is kept; one too big or too small is changed to at most 75% of the screen area (or 60%, 44%, 25%). Auto mode leaves the window alone until you press arrange, which tiles it like any other window. `Win+Alt+Z` puts the window back.
+- **Bring to the middle** (`Win+Alt+C`): a window that is too big, too small, maximized or lost off-screen goes back to a normal window, centred and above the others. A handy size is kept; one too big or too small is changed to at most 75% of the screen area (or 60%, 44%). Auto mode leaves the window alone until you press arrange, which tiles it like any other window. `Win+Alt+Z` puts the window back.
 - **Self-rescue:** new windows that open bigger than the screen or outside it are brought back, and so are windows out of sight when you restore or switch to them. After monitors are plugged in or out, windows left off-screen are brought back too.
 - **Virtual desktops:** each desktop keeps its own layout; windows on other desktops are never moved.
 - **Spread to monitors with room:** arranging every monitor moves windows that would have to share a cell to a monitor with free space. The window you are using never changes monitor.
@@ -177,7 +182,9 @@ An automatic **window tiler for Windows 10/11** that sits in the system tray. It
   - *Normal*: shares the main area.
   - *Side column*: goes into a narrow column, or a bottom row on portrait screens. This is the default for chat and music apps.
   - *Leave alone*: never arranged.
-- **Undo** (`Win+Alt+Z`): puts back the windows together with the ratios and layout from before the last command.
+- **Leave one window alone** (`Win+Alt+V`): that window is no longer arranged until it closes or hides to the tray, the app exits or you press the keys again. The Apps page lists every window that is not arranged, with the reason.
+- **Undo** (`Win+Alt+Z`): puts back the windows together with the ratios and layout from before the last command; press again to go further back, up to 20 steps.
+- **Your own shortcuts:** change or switch off each one in the settings window.
 - No focus stealing: windows are never activated, and only bring to the middle raises one. Never blocks when an app is slow to respond. Compensates the invisible borders of Windows 10/11 windows so gaps are truly even.
 
 ## Install
@@ -197,20 +204,23 @@ If version 1.0 is running, exit it from the tray first: the two versions cannot 
 | `Win+Alt+W` | Cycle through layouts; the one you stop at is remembered |
 | `Win+Alt+E` | Reset the ratios of the current monitor |
 | `Win+Alt+C` | Bring the last used window to the middle |
-| `Win+Alt+Z` | Undo the last arrangement or bring-back |
+| `Win+Alt+X` | Move the window in use to the first cell |
+| `Win+Alt+V` | Leave the window in use alone; press again to arrange it again |
+| `Win+Alt+Z` | Undo; press again to go further back |
 | `Win+Alt+Q` | Toggle auto mode |
 
-If another app already owns a hotkey, Window Arranger tells you; the tray menu and the settings window still work.
+These are the defaults; change them on the **Shortcuts** page of the settings window. If another app already owns a hotkey, Window Arranger tells you and marks it on that page; the tray menu and the settings window still work.
 
 ## Settings window and tray menu
 
-Run the exe again while it is running, or choose *Settings…* in the tray menu. The settings window has 5 pages:
+Run the exe again while it is running, or choose *Settings…* in the tray menu. The settings window has 6 pages:
 
 - **Overview:** live preview of the current monitor, arrange buttons, gap between windows (0 / 4 / 8 / 16 px), language, start with Windows.
-- **Layout:** layout chosen by app, sizes by kind of app, keep places, respect minimum sizes, leave small tools alone, most tiles, forget what was learned, with a preview.
+- **Layout:** how to split the screen (by app, even cells, fixed), keep places, leave small tools alone, most tiles, forget what was learned, with a preview.
 - **Displays:** a map of every monitor with its layout, the current desktop, spreading, the bring-back size, self-rescue.
-- **Apps:** the role of each program.
-- **About:** version and hotkeys.
+- **Apps:** the role of each program; the windows that are not arranged and why.
+- **Shortcuts:** change, switch off or reset each hotkey.
+- **About:** version, settings file and a few notes.
 
 With auto mode off, layout settings apply at once to monitors that are still arranged; otherwise the app reminds you to press arrange.
 
@@ -238,7 +248,7 @@ WindowArranger.exe --demo          open the settings window with sample data
 
 ## Settings storage
 
-- **Settings:** `%APPDATA%\SapXepCuaSo\config.ini`, a plain text file with your choices, roles per program, learned ratios and learned minimum sizes.
+- **Settings:** `%APPDATA%\SapXepCuaSo\config.ini`, a plain text file with your choices, changed hotkeys, roles per program, learned ratios and learned minimum sizes.
 - **Start with Windows:** the value `SapXepCuaSo` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 - Version 1.0 kept its settings in `HKCU\Software\SapXepCuaSo`. Later versions read that key once and never delete it.
 

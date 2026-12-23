@@ -22,6 +22,8 @@
 //!                                no tray, no shortcuts, nothing saved
 //!                                chế độ thử: chỉ thấy cửa sổ có tiêu đề bắt đầu bằng tiền tố,
 //!                                không khay, không phím tắt, không lưu gì
+//!   --keys                       with --only-title: register the shortcuts too
+//!                                kèm --only-title: đăng ký cả phím tắt
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -30,6 +32,7 @@ mod config;
 mod desktops;
 mod draw;
 mod icon;
+mod keys;
 mod lang;
 mod settings;
 mod tray;
@@ -42,6 +45,7 @@ use std::mem::zeroed;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use layout::Role;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
@@ -49,7 +53,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_WIN, VK_LBUTTON,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -64,8 +68,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
-use arranger::{Arranger, Rescued, Seen, Shape};
+use arranger::{Arranger, Rescued, Seen, Lead, Shape};
 use config::Config;
+pub use keys::Command;
+use keys::Hotkey;
 use lang::{t, Lang};
 use tray::{item, MenuInfo, Tray, WM_TRAY};
 use ui::Page;
@@ -91,6 +97,8 @@ const TIMER_BACK: usize = 5;
 const TIMER_FRESH: usize = 6;
 /// After the monitors changed: look for windows left outside. / Sau khi đổi màn hình: tìm cửa sổ bị bỏ ngoài.
 const TIMER_SWEEP: usize = 7;
+/// Register the shortcuts again. / Đăng ký lại phím tắt.
+const TIMER_KEYS: usize = 8;
 
 /// Message Explorer sends when the taskbar is created again. / Thông điệp Explorer phát khi tạo lại thanh tác vụ.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -102,40 +110,6 @@ enum Mode {
     Demo,
     /// `--only-title`: real arranging, only of test windows. / xếp thật nhưng chỉ cửa sổ thử.
     Test,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Command {
-    ArrangeHere,
-    ArrangeAll,
-    Undo,
-    ToggleAuto,
-    Equalize,
-    NextLayout,
-    /// Window in front back to a normal window in the middle of the screen.
-    /// Đưa cửa sổ đang ở trước về dạng cửa sổ thường ở giữa màn hình.
-    BringBack,
-}
-
-impl Command {
-    /// Shortcut order: id 1..=7 with Win+Alt+A/S/Z/Q/E/W/C. / Thứ tự phím tắt: mã 1..=7 với Win+Alt+A/S/Z/Q/E/W/C.
-    const ALL: [(Command, u32, &'static str); 7] = [
-        (Command::ArrangeHere, b'A' as u32, "Win+Alt+A"),
-        (Command::ArrangeAll, b'S' as u32, "Win+Alt+S"),
-        (Command::Undo, b'Z' as u32, "Win+Alt+Z"),
-        (Command::ToggleAuto, b'Q' as u32, "Win+Alt+Q"),
-        (Command::Equalize, b'E' as u32, "Win+Alt+E"),
-        (Command::NextLayout, b'W' as u32, "Win+Alt+W"),
-        (Command::BringBack, b'C' as u32, "Win+Alt+C"),
-    ];
-
-    fn code(self) -> usize {
-        Command::ALL.iter().position(|c| c.0 == self).unwrap_or(0) + 1
-    }
-
-    fn from_code(code: usize) -> Option<Command> {
-        Command::ALL.get(code.wrapping_sub(1)).map(|c| c.0)
-    }
 }
 
 struct App {
@@ -153,12 +127,21 @@ struct App {
     rescues: Vec<Rescued>,
     /// Windows that just appeared, were restored or switched to, to check for size and position.
     /// Cửa sổ vừa hiện, vừa mở lại hoặc vừa được chuyển sang, chờ kiểm cỡ và vị trí.
-    fresh: Vec<(isize, Seen)>,
+    /// Each with the time to look at it. / Mỗi cửa sổ kèm lúc cần xem.
+    fresh: Vec<(isize, Seen, Instant)>,
+    /// Shortcuts are registered (normal use, or `--keys` in test mode).
+    /// Có đăng ký phím tắt (dùng thường, hoặc `--keys` ở chế độ thử).
+    keys_on: bool,
+    /// Shortcuts another program holds. / Phím tắt đang bị chương trình khác giữ.
+    taken: Vec<Command>,
 }
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static HIDDEN: Cell<isize> = const { Cell::new(0) };
+    /// First request each waiting timer stands for, by timer id (see `debounce`).
+    /// Yêu cầu đầu tiên của từng hẹn giờ đang chờ, theo mã hẹn giờ (xem `debounce`).
+    static SINCE: Cell<[Option<Instant>; 9]> = const { Cell::new([None; 9]) };
     /// Window the user just moved or resized. / Cửa sổ người dùng vừa kéo hoặc đổi cỡ.
     static MOVED: Cell<isize> = const { Cell::new(0) };
 }
@@ -238,7 +221,7 @@ fn after_op() {
             set_timer(TIMER_VERIFY, 700);
         }
         if pending {
-            set_timer(TIMER_SETTLE, 1500);
+            debounce(TIMER_SETTLE, 1500, 1500);
         }
         if rescues {
             set_timer(TIMER_BACK, 450);
@@ -248,6 +231,7 @@ fn after_op() {
 }
 
 pub fn run(cmd: Command) {
+    let mut held: Option<String> = None;
     let message = with_app(|a| {
         if a.mode == Mode::Demo {
             if cmd == Command::ToggleAuto {
@@ -257,11 +241,11 @@ pub fn run(cmd: Command) {
         }
         match cmd {
             Command::ArrangeHere => {
-                a.arr.arrange(&mut a.cfg, false, false, true);
+                a.arr.arrange(&mut a.cfg, false, false, None);
                 None
             }
             Command::ArrangeAll => {
-                a.arr.arrange(&mut a.cfg, true, false, false);
+                a.arr.arrange(&mut a.cfg, true, false, None);
                 None
             }
             Command::Undo => {
@@ -293,8 +277,8 @@ pub fn run(cmd: Command) {
                     "Không có kiểu chia nào khác cho số cửa sổ này",
                 )),
                 Shape::Fixed => Some(t(
-                    "Turn on \"Choose the layout by app\" first (Settings, Layout)",
-                    "Cần bật \"Chọn kiểu chia theo ứng dụng\" trước (Cài đặt, trang Bố cục)",
+                    "The layout is set to Fixed. Change it in Settings, Layout.",
+                    "Đang chọn cách chia Cố định. Đổi ở Cài đặt, trang Bố cục.",
                 )),
             },
             Command::BringBack => {
@@ -306,13 +290,152 @@ pub fn run(cmd: Command) {
                     None => Some(t("No window to bring back", "Không thấy cửa sổ nào để đưa về")),
                 }
             }
+            Command::Promote => match a.arr.this_window() {
+                Some(h) if a.arr.is_held(h) => Some(t(
+                    "You asked to leave this window alone.",
+                    "Cửa sổ này đang được để yên.",
+                )),
+                Some(h) => match a.arr.promote(&mut a.cfg, h) {
+                    Lead::Moved(None) => None,
+                    Lead::Already(None) => {
+                        Some(t("This window is already in the first cell.", "Cửa sổ này đang ở ô đầu rồi."))
+                    }
+                    Lead::Moved(Some(r)) | Lead::Already(Some(r)) => {
+                        held = Some(format!(
+                            "{} \"{}\". {}",
+                            t("First among windows with the role", "Đứng đầu nhóm vai trò"),
+                            ui::role_name(r),
+                            t("Change its role for a bigger cell.", "Muốn ô lớn hơn thì đổi vai trò.")
+                        ));
+                        None
+                    }
+                    Lead::NotArranged => Some(cannot()),
+                },
+                None => Some(cannot()),
+            },
+            Command::Hold => match a.arr.this_window() {
+                Some(h) => {
+                    let on = !a.arr.is_held(h);
+                    a.arr.hold(&mut a.cfg, h, on);
+                    let name = window_name(h);
+                    held = Some(if on {
+                        format!("{} {name}", t("Left alone until it closes:", "Để yên tới khi đóng:"))
+                    } else {
+                        format!("{} {name}", released(a.cfg.auto))
+                    });
+                    None
+                }
+                None => Some(cannot()),
+            },
         }
     })
     .flatten();
     after_op();
-    if let Some(m) = message {
+    if let Some(m) = held.as_deref().or(message) {
         notify(m, false);
     }
+}
+
+/// "This window" is not one to arrange. / "Cửa sổ này" không phải loại xếp được.
+fn cannot() -> &'static str {
+    t("The window in use is not one that can be arranged.", "Cửa sổ đang dùng không thuộc loại xếp được.")
+}
+
+fn released(auto: bool) -> &'static str {
+    if auto {
+        t("Arranged again:", "Được xếp trở lại:")
+    } else {
+        t("Joins the next arrange:", "Sẽ được xếp ở lần Sắp xếp tới:")
+    }
+}
+
+/// A window in words: app and title. / Cửa sổ dạng chữ: ứng dụng và tiêu đề.
+fn window_name(h: isize) -> String {
+    let h = h as HWND;
+    ui::window_name(&win::app_of(h), &win::title(h))
+}
+
+/// Let a window that was left alone be arranged again. / Cho một cửa sổ đang để yên được xếp lại.
+pub fn release(h: isize) {
+    let auto = with_app(|a| {
+        if a.mode != Mode::Demo {
+            a.arr.hold(&mut a.cfg, h, false);
+        }
+        a.cfg.auto
+    });
+    after_op();
+    if let Some(auto) = auto {
+        settings::say(&format!("{} {}", released(auto), window_name(h)));
+    }
+}
+
+// ---------- shortcuts / phím tắt ----------
+
+/// Switch the shortcuts off while the user presses a new one, and on again afterwards.
+/// Tạm tắt phím tắt trong lúc người dùng bấm phím mới, xong thì bật lại.
+pub fn pause_keys(pause: bool) {
+    let Some((hwnd, on)) = with_app(|a| (a.hwnd, a.keys_on)) else {
+        // Busy: try again shortly, the shortcuts must never stay off.
+        // Đang bận: lát nữa thử lại, không bao giờ để phím tắt bị tắt luôn.
+        if !pause {
+            set_timer(TIMER_KEYS, 150);
+        }
+        return;
+    };
+    if !on {
+        return;
+    }
+    if pause {
+        unregister_hotkeys(hwnd);
+    } else {
+        register_hotkeys(hwnd);
+    }
+}
+
+/// Switch the shortcuts on again once the keys just pressed are let go, so that choosing a shortcut
+/// does not run its command. / Bật lại phím tắt khi các phím vừa bấm đã nhả, để việc chọn phím không
+/// chạy luôn lệnh đó.
+pub fn resume_keys() {
+    set_timer(TIMER_KEYS, 60);
+}
+
+/// Give a command a new shortcut (`None` = no shortcut). Called while the shortcuts are paused.
+/// Đặt phím mới cho một lệnh (`None` = không dùng phím). Gọi trong lúc phím tắt đang tạm tắt.
+pub fn set_key(cmd: Command, key: Option<Hotkey>) -> Result<(), String> {
+    let done = with_app(|a| {
+        if let Some(k) = key {
+            let other = Command::ALL.iter().map(|c| c.0).find(|c| *c != cmd && c.key(&a.cfg) == Some(k));
+            if let Some(c) = other {
+                return Err(format!("{k} {} \"{}\"", t("is already used for", "đang dùng cho"), c.name()));
+            }
+            if a.keys_on && !try_key(a.hwnd, k) {
+                return Err(format!(
+                    "{k} {}",
+                    t("is used by Windows or another program", "đang bị Windows hoặc chương trình khác dùng")
+                ));
+            }
+        }
+        if key == Some(cmd.default_key()) {
+            a.cfg.keys.remove(cmd.id());
+        } else {
+            a.cfg.keys.insert(cmd.id().to_string(), key);
+        }
+        a.cfg.dirty = true;
+        Ok(())
+    });
+    after_op();
+    done.unwrap_or(Ok(()))
+}
+
+/// Every shortcut back to its default. / Trả mọi phím tắt về mặc định.
+pub fn reset_keys() {
+    pause_keys(true);
+    with_app(|a| {
+        a.cfg.keys.clear();
+        a.cfg.dirty = true;
+    });
+    resume_keys();
+    after_op();
 }
 
 /// Change the settings. `relayout` = the windows follow at once: every monitor when auto mode is on,
@@ -440,6 +563,9 @@ pub fn ui_data() -> Option<ui::UiData> {
             desktop: desktops::info(a.arr.desktop()),
             open: win::open_apps(),
             last_app: a.arr.last_app().filter(|x| x != "?"),
+            taken: a.taken.clone(),
+            skipped: a.arr.skipped(&a.cfg),
+            this: a.arr.this_window().map(|h| (window_name(h), a.arr.is_held(h))),
             back: a.arr.back_target().map(|h| {
                 let h = h as HWND;
                 let app = win::app_of(h);
@@ -463,6 +589,8 @@ fn open_menu(hwnd: HWND) {
             None => (Role::Normal, false, Role::Normal),
         };
         MenuInfo {
+            keys: Command::ALL.map(|c| c.0.key_text(&a.cfg)),
+            held: a.arr.this_window().map(|h| a.arr.is_held(h)),
             auto: a.cfg.auto,
             app,
             role,
@@ -486,6 +614,8 @@ fn open_menu(hwnd: HWND) {
         item::UNDO => run(Command::Undo),
         item::BACK => run(Command::BringBack),
         item::AUTO => run(Command::ToggleAuto),
+        item::PROMOTE => run(Command::Promote),
+        item::HOLD => run(Command::Hold),
         code @ (item::ROLE_MAIN | item::ROLE_NORMAL | item::ROLE_SIDE | item::ROLE_FLOAT) => {
             if let Some(app) = &info.app {
                 set_role(app, role_of(code));
@@ -512,6 +642,13 @@ fn on_timer(hwnd: HWND, id: usize) {
     unsafe {
         KillTimer(hwnd, id);
     }
+    SINCE.with(|s| {
+        let mut all = s.get();
+        if let Some(x) = all.get_mut(id) {
+            *x = None;
+        }
+        s.set(all);
+    });
     match id {
         TIMER_AUTO => {
             // Wait until the mouse is released (a window may be dragged). / Đợi thả chuột (có thể đang kéo cửa sổ).
@@ -579,6 +716,24 @@ fn on_timer(hwnd: HWND, id: usize) {
                 );
             }
         }
+        TIMER_KEYS => {
+            // Still choosing one: it comes back when that ends. / Còn đang chọn phím: chọn xong sẽ bật lại.
+            if settings::capturing() {
+                return;
+            }
+            let keys = with_app(|a| Command::ALL.map(|c| c.0.key(&a.cfg)));
+            let down = keys
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|k| unsafe { GetAsyncKeyState(k.vk as i32) } < 0);
+            if down {
+                set_timer(TIMER_KEYS, 60);
+                return;
+            }
+            pause_keys(false);
+            settings::refresh();
+        }
         TIMER_FRESH => {
             // The user may be dragging the window back right now. / Người dùng có thể đang tự kéo cửa sổ về.
             if mouse_down() {
@@ -587,14 +742,30 @@ fn on_timer(hwnd: HWND, id: usize) {
             }
             let rescued = with_app(|a| {
                 let mut any = false;
-                for (h, seen) in std::mem::take(&mut a.fresh) {
+                let now = Instant::now();
+                let (due, later) = std::mem::take(&mut a.fresh).into_iter().partition(|f| f.2 <= now);
+                a.fresh = later;
+                let due: Vec<(isize, Seen, Instant)> = due;
+                for (h, seen, _) in due {
                     if let Some(job) = a.arr.check_seen(&mut a.cfg, h, seen) {
                         a.rescues.push(job);
                         any = true;
                     }
                 }
-                any
+                (any, next_look(a))
             });
+            let rescued = match rescued {
+                Some((any, next)) => {
+                    if let Some(ms) = next {
+                        set_timer(TIMER_FRESH, ms);
+                    }
+                    Some(any)
+                }
+                None => {
+                    set_timer(TIMER_FRESH, 200);
+                    None
+                }
+            };
             // Runs after every window switch: skip the rest when nothing moved.
             // Chạy sau mỗi lần chuyển cửa sổ: không có gì di chuyển thì bỏ qua phần còn lại.
             if rescued == Some(false) {
@@ -617,19 +788,52 @@ fn on_timer(hwnd: HWND, id: usize) {
 /// Look at a window a moment later, once it has settled, in case it cannot be seen.
 /// Xem lại một cửa sổ sau giây lát, khi nó đã ổn định, phòng khi không nhìn thấy nó.
 fn watch(h: isize, seen: Seen) {
-    let on = with_app(|a| {
+    let next = with_app(|a| {
         if !a.cfg.rescue_new || a.mode == Mode::Demo {
-            return false;
+            return None;
         }
+        // Every window has its own time, so that others coming and going do not put it off.
+        // Mỗi cửa sổ có hạn riêng, để các cửa sổ khác ra vào không làm nó bị hoãn.
+        let at = Instant::now() + Duration::from_millis(700);
         match a.fresh.iter_mut().find(|f| f.0 == h) {
-            Some(f) => f.1 = f.1.max(seen),
-            None => a.fresh.push((h, seen)),
+            Some(f) => {
+                f.1 = f.1.max(seen);
+                f.2 = at;
+            }
+            None => a.fresh.push((h, seen, at)),
         }
-        true
+        next_look(a)
     });
-    if on == Some(true) {
-        set_timer(TIMER_FRESH, 700);
+    if let Some(Some(ms)) = next {
+        set_timer(TIMER_FRESH, ms);
     }
+}
+
+/// Time until the first window in `fresh` is due. / Còn bao lâu tới hạn xem cửa sổ đầu tiên trong `fresh`.
+fn next_look(a: &App) -> Option<u32> {
+    let at = a.fresh.iter().map(|f| f.2).min()?;
+    Some(at.saturating_duration_since(Instant::now()).as_millis() as u32 + 15)
+}
+
+/// Start a timer that each new request puts off, but not for ever: once the first request is `cap` ms
+/// old it is left to run. A program that keeps showing and hiding a window must not hold everything up.
+/// Hẹn giờ mà mỗi yêu cầu mới lại lùi thêm, nhưng không lùi mãi: khi yêu cầu đầu đã được `cap` mili giây
+/// thì để yên cho nó chạy. Một chương trình cứ hiện rồi ẩn cửa sổ không được làm mọi việc phải chờ.
+fn debounce(id: usize, ms: u32, cap: u64) {
+    let since = SINCE.with(|s| {
+        let mut all = s.get();
+        let first = *all[id].get_or_insert_with(Instant::now);
+        s.set(all);
+        first.elapsed()
+    });
+    // The second part only guards against a timer that was lost. / Vế sau chỉ phòng khi mất hẹn giờ.
+    if since < Duration::from_millis(cap) || since > Duration::from_millis(cap + 5000) {
+        set_timer(id, ms);
+    }
+}
+
+fn auto_soon() {
+    debounce(TIMER_AUTO, 450, 750);
 }
 
 fn on_event(event: u32, hwnd: HWND) {
@@ -651,7 +855,7 @@ fn on_event(event: u32, hwnd: HWND) {
         EVENT_SYSTEM_MINIMIZEEND => {
             watch(h, Seen::Restored);
             if top() && auto() {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
         EVENT_SYSTEM_MOVESIZEEND => {
@@ -662,7 +866,7 @@ fn on_event(event: u32, hwnd: HWND) {
         }
         EVENT_OBJECT_LOCATIONCHANGE => {
             if with_app(|a| a.cfg.auto && a.mode != Mode::Demo && a.arr.location_matters(h)) == Some(true) {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
         EVENT_OBJECT_NAMECHANGE => {
@@ -671,13 +875,16 @@ fn on_event(event: u32, hwnd: HWND) {
             if top()
                 && with_app(|a| a.cfg.auto && a.mode != Mode::Demo && !a.arr.known(h)) == Some(true)
                 && win::eligible(hwnd)
+                // One that changes its title all the time would hold up every other window.
+                // Cửa sổ đổi tiêu đề liên tục sẽ làm mọi cửa sổ khác phải chờ.
+                && with_app(|a| !a.arr.ignored(&a.cfg, h)) == Some(true)
             {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
         EVENT_OBJECT_DESTROY => {
             if with_app(|a| a.cfg.auto && a.arr.known(h)).unwrap_or(true) {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
         EVENT_OBJECT_SHOW => {
@@ -688,12 +895,13 @@ fn on_event(event: u32, hwnd: HWND) {
             // Cửa sổ mới có thể mở quá to hoặc ra ngoài màn hình: xem lại khi nó đã ổn định.
             watch(h, Seen::New);
             if auto() {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
         _ => {
+            with_app(|a| a.arr.note_hidden(h));
             if top() && auto() {
-                set_timer(TIMER_AUTO, 450);
+                auto_soon();
             }
         }
     }
@@ -742,17 +950,39 @@ fn install_hooks() -> Vec<HWINEVENTHOOK> {
         .collect()
 }
 
+fn try_key(hwnd: HWND, k: Hotkey) -> bool {
+    const PROBE: i32 = 100;
+    unsafe {
+        let ok = RegisterHotKey(hwnd, PROBE, k.mods | MOD_NOREPEAT, k.vk as u32) != 0;
+        if ok {
+            UnregisterHotKey(hwnd, PROBE);
+        }
+        ok
+    }
+}
+
 /// Register the shortcuts; returns the ones taken by another program.
 /// Đăng ký phím tắt; trả về các phím đã bị chương trình khác chiếm.
-fn register_hotkeys(hwnd: HWND) -> Vec<&'static str> {
+fn register_hotkeys(hwnd: HWND) -> Vec<String> {
+    let keys = with_app(|a| Command::ALL.map(|c| (c.0, c.0.key(&a.cfg)))).into_iter().flatten();
     let mut taken = Vec::new();
-    for (i, (_, vk, name)) in Command::ALL.iter().enumerate() {
-        let ok = unsafe { RegisterHotKey(hwnd, i as i32 + 1, MOD_WIN | MOD_ALT | MOD_NOREPEAT, *vk) };
+    for (cmd, key) in keys {
+        let Some(k) = key else { continue };
+        let ok = unsafe { RegisterHotKey(hwnd, cmd.code() as i32, k.mods | MOD_NOREPEAT, k.vk as u32) };
         if ok == 0 {
-            taken.push(*name);
+            taken.push((cmd, k.to_string()));
         }
     }
-    taken
+    with_app(|a| a.taken = taken.iter().map(|x| x.0).collect());
+    taken.into_iter().map(|x| x.1).collect()
+}
+
+fn unregister_hotkeys(hwnd: HWND) {
+    for (cmd, _, _) in Command::ALL {
+        unsafe {
+            UnregisterHotKey(hwnd, cmd.code() as i32);
+        }
+    }
 }
 
 unsafe extern "system" fn hidden_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -797,9 +1027,7 @@ unsafe fn handle_hidden(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 for h in app.hooks {
                     UnhookWinEvent(h);
                 }
-                for i in 0..Command::ALL.len() {
-                    UnregisterHotKey(hwnd, i as i32 + 1);
-                }
+                unregister_hotkeys(hwnd);
                 if app.mode == Mode::Normal {
                     config::save(&app.cfg);
                 }
@@ -834,7 +1062,7 @@ fn one_shot(all: bool, dry: bool) {
     desktops::init();
     let mut cfg = config::load();
     let mut arr = Arranger::default();
-    let result = arr.arrange(&mut cfg, all, dry, false);
+    let result = arr.arrange(&mut cfg, all, dry, None);
     if dry {
         let out = std::io::stdout();
         let mut out = out.lock();
@@ -1009,7 +1237,10 @@ fn main() {
             demo_autostart: true,
             rescues: Vec::new(),
             fresh: Vec::new(),
+            keys_on: mode == Mode::Normal || (mode == Mode::Test && flag("--keys")),
+            taken: Vec::new(),
         };
+        let keys_on = app.keys_on;
         if mode != Mode::Demo {
             desktops::init();
             // Record what is on screen now, move nothing. / Ghi nhận hiện trạng, không di chuyển gì.
@@ -1025,13 +1256,14 @@ fn main() {
         let _ = app.hwnd;
         APP.with(|a| *a.borrow_mut() = Some(app));
 
-        if mode == Mode::Normal {
+        if keys_on {
             let taken = register_hotkeys(hwnd);
             if !taken.is_empty() {
                 let text = format!(
-                    "{} {}",
+                    "{} {}. {}",
                     t("Shortcuts used by another program:", "Phím tắt đã bị chương trình khác dùng:"),
-                    taken.join(", ")
+                    taken.join(", "),
+                    t("Change them in Settings, Shortcuts.", "Đổi phím ở Cài đặt, trang Phím tắt.")
                 );
                 notify(&text, true);
             }
@@ -1051,20 +1283,5 @@ fn main() {
         if mode == Mode::Demo {
             APP.with(|a| a.borrow_mut().take());
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_codes_round_trip() {
-        for (cmd, _, _) in Command::ALL {
-            assert_eq!(Command::from_code(cmd.code()), Some(cmd));
-        }
-        assert_eq!(Command::from_code(0), None);
-        assert_eq!(Command::from_code(7), Some(Command::BringBack));
-        assert_eq!(Command::from_code(8), None);
     }
 }

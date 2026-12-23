@@ -1,9 +1,9 @@
 //! Content of the settings window, redrawn whole every time, in the design language shared with
-//! Gõ Việt: a sidebar (name block, four tabs, the auto-arrange switch) and a glass panel of cards.
+//! Gõ Việt: a sidebar (name block, six tabs, the auto-arrange switch) and a glass panel of cards.
 //! `paint` needs only a surface and data, not a window, so it also renders the pages to image files.
 //! Each paint returns the clickable areas; the window hit-tests the mouse against them.
 //! Nội dung cửa sổ cài đặt, vẽ lại toàn bộ mỗi lần, theo ngôn ngữ thiết kế chung với Gõ Việt: một
-//! thanh bên (khối tên, bốn tab, công tắc tự động) và một tấm kính chứa các thẻ.
+//! thanh bên (khối tên, sáu tab, công tắc tự động) và một tấm kính chứa các thẻ.
 //! `paint` chỉ cần mặt vẽ và dữ liệu, không cần cửa sổ, nên dùng được cả để vẽ các trang ra tệp ảnh.
 //! Mỗi lần vẽ trả về các vùng bấm được; cửa sổ dò chuột theo đó.
 
@@ -13,11 +13,13 @@ use std::collections::BTreeMap;
 
 use layout::{profiles, Kind, Plan, Rect, Role, Tile};
 
-use crate::config::Config;
+use crate::config::{Config, Style};
 pub use crate::desktops::Info as DeskInfo;
 use crate::draw::{mix, Align, Color, Painter, Size, Tone};
 use crate::icon;
+use crate::keys::Command;
 use crate::lang::{is_vi, t, Lang};
+use crate::win::{Skipped, Why};
 
 /// Size of the client area in logical pixels. / Kích thước vùng vẽ, theo điểm ảnh lô-gic.
 pub const W: f32 = 860.0;
@@ -35,23 +37,30 @@ const H0: f32 = SIDE_H - 24.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 48.0;
 pub const APP_ROW: f32 = 46.0;
+/// Apps: height above the list (view buttons and one line of text).
+/// Ứng dụng: chiều cao phần trên danh sách (nút chọn chế độ xem và một dòng chữ).
+const LIST_TOP: f32 = 68.0;
 /// Apps: height of the visible part of the list. / Ứng dụng: chiều cao phần danh sách nhìn thấy.
-pub const LIST_H: f32 = H0 - 38.0;
+pub const LIST_H: f32 = H0 - LIST_TOP;
+/// The same for the windows not arranged, below the card of the last used window.
+/// Tương tự cho danh sách cửa sổ không được xếp, nằm dưới thẻ cửa sổ vừa dùng.
+const SKIPPED_H: f32 = LIST_H - ROW - GAP;
 /// Overview: height of the layout preview card. / Tổng quan: chiều cao thẻ xem trước bố cục.
 const PREVIEW_H: f32 = H0 - GAP - 3.0 * ROW;
 /// Overview: width of the button column in the preview card. / Tổng quan: bề rộng cột nút.
 const BUTTONS_W: f32 = 200.0;
 /// Displays: height of the monitor map card. / Màn hình: chiều cao thẻ sơ đồ màn hình.
 const MAP_H: f32 = H0 - GAP - ROW - GAP - 3.0 * ROW;
-/// About: height of the shortcut card. / Giới thiệu: chiều cao thẻ phím tắt.
-const KEYS_H: f32 = 38.0 + 4.0 * 32.0 + 8.0;
+/// About: height of the notes card. / Giới thiệu: chiều cao thẻ lưu ý.
+const NOTES_H: f32 = 36.0 + 7.0 * 26.0 + 12.0;
 
 // Checked at compile time: every page fits in the panel. / Kiểm lúc biên dịch: mọi trang vừa tấm nội dung.
 const _: () = {
     assert!(PREVIEW_H >= 260.0);
     assert!(MAP_H >= 200.0);
-    assert!(5.0 * ROW + GAP + 2.0 * ROW + GAP + 160.0 <= H0);
-    assert!(72.0 + GAP + KEYS_H + GAP + ROW + GAP + 108.0 <= H0);
+    assert!(3.0 * ROW + GAP + 2.0 * ROW + GAP + 200.0 <= H0);
+    assert!(9.0 * APP_ROW + GAP + 92.0 <= H0);
+    assert!(72.0 + GAP + ROW + GAP + NOTES_H <= H0);
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,11 +69,19 @@ pub enum Page {
     Layout,
     Screens,
     Apps,
+    Keys,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [Page::Overview, Page::Layout, Page::Screens, Page::Apps, Page::About];
+    pub const ALL: [Page; 6] = [
+        Page::Overview,
+        Page::Layout,
+        Page::Screens,
+        Page::Apps,
+        Page::Keys,
+        Page::About,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -72,6 +89,7 @@ impl Page {
             Page::Layout => "layout",
             Page::Screens => "screens",
             Page::Apps => "apps",
+            Page::Keys => "keys",
             Page::About => "about",
         }
     }
@@ -89,15 +107,27 @@ pub enum Action {
     Gap(i32),
     Language(Lang),
     Autostart,
-    SmartShape,
-    SmartRatio,
+    /// Same ratios again on the current monitor. / Đặt lại tỉ lệ màn hình đang dùng.
+    Equalize,
+    /// Leave the last used window alone, or arrange it again. / Để yên cửa sổ vừa dùng, hoặc xếp lại nó.
+    Hold,
+    /// Arrange again a window that was left alone. / Xếp lại một cửa sổ đang để yên.
+    Release(isize),
+    /// Apps page: show the windows that are not arranged. / Trang Ứng dụng: xem các cửa sổ không được xếp.
+    ShowSkipped(bool),
+    /// Wait for a new shortcut for a command. / Chờ phím tắt mới cho một lệnh.
+    Key(Command),
+    KeyDefault(Command),
+    KeysDefault,
+    Style(Style),
     KeepPosition,
-    RespectMin,
     SkipSmall,
     MaxTiles(usize),
     Forget,
     /// Open the role menu of an app. / Mở menu chọn vai trò của một ứng dụng.
     RoleMenu(String),
+    /// The same, from the row of one window. / Như trên, từ dòng của một cửa sổ.
+    RoleOf(isize, String),
     /// Drop the role the user chose for an app. / Bỏ vai trò người dùng đã chọn cho ứng dụng.
     ClearRole(String),
     OpenFolder,
@@ -215,6 +245,12 @@ pub struct UiData {
     /// App and title of the window "bring to the middle" would take.
     /// Ứng dụng và tiêu đề của cửa sổ mà lệnh "đưa về giữa" sẽ nhận.
     pub back: Option<(String, String)>,
+    /// Shortcuts another program holds. / Phím tắt đang bị chương trình khác giữ.
+    pub taken: Vec<Command>,
+    /// Windows on screen that are not arranged. / Các cửa sổ đang hiện mà không được xếp.
+    pub skipped: Vec<Skipped>,
+    /// The window used last and whether it is left alone. / Cửa sổ vừa dùng và nó có đang được để yên không.
+    pub this: Option<(String, bool)>,
     pub config_path: String,
 }
 
@@ -279,6 +315,23 @@ impl UiData {
             .to_vec(),
             last_app: Some("chrome.exe".into()),
             back: Some(("chrome.exe".into(), "Quarterly report – Google Docs".into())),
+            taken: vec![Command::Promote],
+            skipped: [
+                ("mspaint.exe", "Sketch.png - Paint", Why::Held),
+                ("obs64.exe", "OBS 31.0 - Profile: Untitled", Why::Role),
+                ("calculatorapp.exe", "Calculator", Why::Small),
+                ("powertoys.exe", "Color picker", Why::Pinned),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, (app, title, why))| Skipped {
+                h: 101 + i as isize,
+                app: app.to_string(),
+                title: title.to_string(),
+                why: *why,
+            })
+            .collect(),
+            this: Some((window_name("chrome.exe", "Quarterly report – Google Docs"), false)),
             config_path: "C:\\Users\\you\\AppData\\Roaming\\SapXepCuaSo\\config.ini".into(),
         }
     }
@@ -307,6 +360,10 @@ pub struct ViewState {
     pub mouse: (i32, i32),
     pub pressed: Option<Action>,
     pub focus: Option<Action>,
+    /// Apps page: the windows that are not arranged. / Trang Ứng dụng: các cửa sổ không được xếp.
+    pub skipped: bool,
+    /// The command waiting for a new shortcut. / Lệnh đang chờ phím tắt mới.
+    pub capture: Option<Command>,
     /// How far the app list is scrolled. / Danh sách ứng dụng đã cuộn xuống bao nhiêu.
     pub scroll: f32,
     /// Short message at the bottom. / Lời báo ngắn ở đáy.
@@ -320,6 +377,8 @@ impl ViewState {
             mouse: (-1, -1),
             pressed: None,
             focus: None,
+            skipped: false,
+            capture: None,
             scroll: 0.0,
             toast: None,
         }
@@ -346,13 +405,15 @@ impl ScrollBar {
 /// Scroll position closest to `now` that shows the row of the control.
 /// Vị trí cuộn gần `now` nhất mà vẫn thấy dòng chứa điều khiển này.
 pub fn scroll_to(d: &UiData, action: &Action, now: f32) -> f32 {
-    let (Action::RoleMenu(app) | Action::ClearRole(app)) = action else {
-        return now;
+    let (row, view) = match action {
+        Action::RoleMenu(app) | Action::ClearRole(app) => (d.apps().iter().position(|a| a == app), LIST_H),
+        Action::RoleOf(h, _) | Action::Release(h) => (d.skipped.iter().position(|s| s.h == *h), SKIPPED_H),
+        _ => return now,
     };
-    match d.apps().iter().position(|a| a == app) {
+    match row {
         Some(i) => {
             let top = i as f32 * APP_ROW;
-            now.min(top).max(top + APP_ROW - LIST_H + 2.0)
+            now.min(top).max(top + APP_ROW - view + 2.0)
         }
         None => now,
     }
@@ -368,6 +429,42 @@ pub struct Painted {
 
 pub fn app_name() -> &'static str {
     t("Window Arranger", "Sắp xếp cửa sổ")
+}
+
+/// A window in words: app and title. / Cửa sổ dạng chữ: ứng dụng và tiêu đề.
+pub fn window_name(app: &str, title: &str) -> String {
+    if app.is_empty() || app == "?" {
+        return title.to_string();
+    }
+    let name = profiles::display_name(app);
+    if title.is_empty() {
+        name
+    } else if title.contains(&name) {
+        title.to_string()
+    } else {
+        format!("{name}: {title}")
+    }
+}
+
+/// Why a window is not arranged, in plain words. / Lý do một cửa sổ không được xếp, bằng lời.
+fn why_text(why: Why) -> &'static str {
+    match why {
+        Why::Held => t("you left this window alone", "bạn bảo để yên cửa sổ này"),
+        Why::Middle => t("in the middle until the next arrange", "đang ở giữa tới lần Sắp xếp kế tiếp"),
+        Why::Role => t("role of the app: leave alone", "vai trò của ứng dụng: để yên"),
+        Why::Small => t("small tool or dialog", "tiện ích nhỏ hoặc hộp thoại"),
+        Why::Pinned => t("pinned on top", "đang ghim trên cùng"),
+        Why::FixedSize => t("its size cannot change", "không đổi được kích thước"),
+        Why::Zoomed => t("maximized", "đang phóng to"),
+    }
+}
+
+/// Description with the shortcut in front, when there is one. / Mô tả kèm phím tắt ở đầu, nếu có.
+fn with_key(cfg: &Config, cmd: Command, text: &str) -> String {
+    match cmd.key(cfg) {
+        Some(k) => format!("{k} · {text}"),
+        None => text.to_string(),
+    }
 }
 
 pub fn role_name(role: Role) -> &'static str {
@@ -755,6 +852,20 @@ impl Ui<'_, '_> {
         String::new()
     }
 
+    /// Small round button with one glyph. / Nút tròn nhỏ chỉ có một biểu tượng.
+    fn round_button(&mut self, x: f32, y: f32, glyph: &str, action: Action) {
+        let c = self.p.colors;
+        let b = self.register(x, y, 24.0, 24.0, action);
+        if b.focus {
+            self.focus_ring(x, y, 24.0, 24.0, 12.0, c.surface2);
+        }
+        if b.hover {
+            let bg = self.hover_bg(&b, c.surface3);
+            self.p.fill(x, y, 24.0, 24.0, 12.0, bg);
+        }
+        self.p.text(glyph, x, y, 24.0, 24.0, Size::GlyphSmall, c.text2, Align::Center);
+    }
+
     fn segmented_width(&self, items: &[&str], min_w: f32) -> f32 {
         items
             .iter()
@@ -764,8 +875,8 @@ impl Ui<'_, '_> {
     }
 }
 
-/// Sidebar: name block, four tabs, the auto-arrange switch at the bottom.
-/// Thanh bên: khối tên, bốn tab, công tắc tự động sắp xếp ở đáy.
+/// Sidebar: name block, six tabs, the auto-arrange switch at the bottom.
+/// Thanh bên: khối tên, sáu tab, công tắc tự động sắp xếp ở đáy.
 fn sidebar(u: &mut Ui, d: &UiData) {
     let c = u.p.colors;
     let (x, y, w, h) = (OUTER, OUTER, SIDE_W, SIDE_H);
@@ -786,6 +897,7 @@ fn sidebar(u: &mut Ui, d: &UiData) {
         ("\u{E80A}", t("Layout", "Bố cục"), Page::Layout, Tone::Purple),
         ("\u{E7F4}", t("Displays", "Màn hình"), Page::Screens, Tone::Sky),
         ("\u{E71D}", t("Apps", "Ứng dụng"), Page::Apps, Tone::Green),
+        ("\u{E765}", t("Shortcuts", "Phím tắt"), Page::Keys, Tone::Pink),
         ("\u{E946}", t("About", "Giới thiệu"), Page::About, Tone::Amber),
     ];
     let (tx, tw, th) = (x + 10.0, w - 20.0, 36.0);
@@ -841,12 +953,11 @@ fn sidebar(u: &mut Ui, d: &UiData) {
         c.text,
         Align::Left,
     );
-    let state = if on {
-        t("On · Win+Alt+Q", "Bật · Win+Alt+Q")
-    } else {
-        t("Off · Win+Alt+Q", "Tắt · Win+Alt+Q")
-    };
-    u.p.text(state, tx + 50.0, by + 29.0, tw - 56.0, 16.0, Size::Small, c.text3, Align::Left);
+    let mut state = if on { t("On", "Bật") } else { t("Off", "Tắt") }.to_string();
+    if let Some(k) = Command::ToggleAuto.key(&d.cfg) {
+        state.push_str(&format!(" · {k}"));
+    }
+    u.p.text_cut(&state, tx + 50.0, by + 29.0, tw - 56.0, 16.0, Size::Small, c.text3, Align::Left);
 }
 
 /// Miniature of the monitor with the cells the arranger would use.
@@ -944,6 +1055,7 @@ fn page_overview(u: &mut Ui, d: &UiData) {
         ("\u{E80A}", t("Arrange this monitor", "Sắp xếp màn hình này"), Tone::Blue, Action::ArrangeHere),
         ("\u{E7F4}", t("Arrange every monitor", "Sắp xếp mọi màn hình"), Tone::Sky, Action::ArrangeAll),
         ("\u{E8AB}", t("Another layout", "Kiểu chia khác"), Tone::Purple, Action::NextLayout),
+        ("\u{E740}", t("Reset the ratios", "Đặt lại tỉ lệ"), Tone::Green, Action::Equalize),
         ("\u{E7A7}", t("Undo", "Hoàn tác"), Tone::Gray, Action::Undo),
     ];
     let mut by = y + 50.0;
@@ -965,13 +1077,15 @@ fn page_overview(u: &mut Ui, d: &UiData) {
         } else {
             t("Drag to swap needs auto arrange", "Kéo để đổi chỗ: cần bật tự động")
         },
-        t("Press again: active window first", "Bấm lại: cửa sổ đang dùng lên đầu"),
     ];
     for (i, tip) in tips.iter().enumerate() {
         let ty = by + 2.0 + i as f32 * 20.0;
         u.p.circle(bx + 6.0, ty + 10.0, 2.0, c.text3);
         u.p.text(tip, bx + 14.0, ty, bw - 14.0, 20.0, Size::Small, c.text2, Align::Left);
     }
+
+    let label = format!("{}: {}", t("Not arranged", "Không được xếp"), d.skipped.len());
+    u.button(bx, y + h - 40.0, bw, 28.0, &label, None, c.surface2, Action::ShowSkipped(true));
 
     // Main choices. / Các lựa chọn chính.
     let y = Y0 + PREVIEW_H + GAP;
@@ -1032,29 +1146,33 @@ fn page_layout(u: &mut Ui, d: &UiData) {
     let c = u.p.colors;
     let cfg = &d.cfg;
 
+    let mut y = Y0;
+    u.card(X0, y, W0, ROW * 3.0);
+    let style = cfg.style();
+    let styles = [
+        (t("By app", "Theo ứng dụng"), Style::ByApp),
+        (t("Even cells", "Ô đều nhau"), Style::Even),
+        (t("Fixed", "Cố định"), Style::Fixed),
+    ];
+    let style_w = u.segmented_width(&styles.map(|s| s.0), 76.0);
+    u.row(
+        y,
+        ROW,
+        Some((Tone::Purple, "\u{E80A}", Size::GlyphSmall)),
+        t("How to split the screen", "Cách chia ô"),
+        Some(match style {
+            Style::ByApp => t("Design and code get more room", "Thiết kế, soạn mã được ô rộng"),
+            Style::Even => t("Layout by app, equal cells", "Kiểu chia theo ứng dụng"),
+            Style::Fixed => t("One layout per window count", "Mỗi số cửa sổ một kiểu chia"),
+        }),
+        Ui::text_room(style_w),
+    );
+    let items: Vec<(&str, bool, Action)> = styles
+        .iter()
+        .map(|(name, s)| (*name, style == *s, Action::Style(*s)))
+        .collect();
+    u.segmented(X0 + W0 - 12.0, y + ROW / 2.0, &items, 76.0);
     let switches = [
-        (
-            Tone::Purple,
-            "\u{E80A}",
-            t("Choose the layout by app", "Chọn kiểu chia theo ứng dụng"),
-            t(
-                "Tries several layouts and keeps the one that suits the apps best",
-                "Thử nhiều kiểu chia rồi giữ kiểu hợp với các ứng dụng nhất",
-            ),
-            cfg.smart_shape,
-            Action::SmartShape,
-        ),
-        (
-            Tone::Blue,
-            "\u{E740}",
-            t("Size cells by kind of app", "Chia kích thước theo loại ứng dụng"),
-            t(
-                "Design and code get more room, chat gets a narrow column",
-                "Thiết kế, soạn mã được ô rộng hơn; trò chuyện nằm cột hẹp",
-            ),
-            cfg.smart_ratio,
-            Action::SmartRatio,
-        ),
         (
             Tone::Green,
             "\u{E81C}",
@@ -1065,17 +1183,6 @@ fn page_layout(u: &mut Ui, d: &UiData) {
             ),
             cfg.keep_position,
             Action::KeepPosition,
-        ),
-        (
-            Tone::Sky,
-            "\u{E73F}",
-            t("Respect minimum sizes", "Tôn trọng cỡ tối thiểu"),
-            t(
-                "Learns how small each app can go and lays out around it",
-                "Học cỡ nhỏ nhất của từng ứng dụng rồi chia ô quanh nó",
-            ),
-            cfg.respect_min,
-            Action::RespectMin,
         ),
         (
             Tone::Amber,
@@ -1089,18 +1196,14 @@ fn page_layout(u: &mut Ui, d: &UiData) {
             Action::SkipSmall,
         ),
     ];
-    let mut y = Y0;
-    u.card(X0, y, W0, ROW * switches.len() as f32);
     for (i, (tone, glyph, name, desc, on, action)) in switches.into_iter().enumerate() {
-        let ry = y + ROW * i as f32;
-        if i > 0 {
-            u.row_rule(ry);
-        }
+        let ry = y + ROW * (i as f32 + 1.0);
+        u.row_rule(ry);
         u.row(ry, ROW, Some((tone, glyph, Size::GlyphSmall)), name, Some(desc), Ui::text_room(56.0));
         u.toggle(X0 + W0 - 16.0, ry + ROW / 2.0, on, action);
     }
 
-    y += ROW * 5.0 + GAP;
+    y += ROW * 3.0 + GAP;
     u.card(X0, y, W0, ROW * 2.0);
     let all = t("All", "Tất cả");
     let auto = t("Auto", "Tự động");
@@ -1145,7 +1248,7 @@ fn page_layout(u: &mut Ui, d: &UiData) {
     let h = Y0 + H0 - y;
     u.card(X0, y, W0, h);
     // The result of the choices above, right next to them. / Kết quả của các lựa chọn trên, ngay bên cạnh.
-    let pw = 272.0;
+    let pw = 312.0;
     draw_preview(u, d.preview.as_ref(), X0 + 8.0, y + 10.0, pw, h - 18.0);
     let (tx, tw) = (X0 + pw + 24.0, W0 - pw - 40.0);
     u.p.text(
@@ -1166,11 +1269,12 @@ fn page_layout(u: &mut Ui, d: &UiData) {
             t("Arranged monitors follow at once", "Màn hình đã xếp sẽ đổi theo ngay")
         },
         if cfg.auto {
-            t("Drag an edge: this group of apps keeps it", "Kéo cạnh cửa sổ: nhớ tỉ lệ cho nhóm ứng dụng")
+            t("Drag an edge: the ratio is kept", "Kéo cạnh cửa sổ: nhớ tỉ lệ mới")
         } else {
-            t("Drag an edge, then arrange: ratio kept", "Kéo cạnh cửa sổ rồi Sắp xếp: nhớ tỉ lệ")
+            t("Drag an edge, then arrange: kept", "Kéo cạnh rồi Sắp xếp: nhớ tỉ lệ")
         },
-        t("Win+Alt+W: next layout, remembered", "Win+Alt+W: đổi kiểu chia và nhớ kiểu đó"),
+        t("Another layout: the choice is kept", "Kiểu chia khác: nhớ kiểu đã chọn"),
+        t("Minimum sizes of apps are learned", "Tự học cỡ nhỏ nhất của ứng dụng"),
     ];
     for (i, tip) in tips.iter().enumerate() {
         let ty = y + 66.0 + i as f32 * 24.0;
@@ -1272,8 +1376,8 @@ fn page_screens(u: &mut Ui, d: &UiData) {
         Some((Tone::Blue, "\u{E8A9}", Size::GlyphSmall)),
         t("Spread windows over the monitors", "Dàn cửa sổ sang màn hình còn chỗ"),
         Some(t(
-            "Win+Alt+S: windows that would share a cell move to a monitor with room",
-            "Win+Alt+S: cửa sổ phải dùng chung ô được chuyển sang màn hình khác",
+            "When arranging every monitor, windows sharing a cell move to one with room",
+            "Khi sắp xếp mọi màn hình, cửa sổ phải chung ô được chuyển sang nơi còn chỗ",
         )),
         Ui::text_room(56.0),
     );
@@ -1286,18 +1390,11 @@ fn page_screens(u: &mut Ui, d: &UiData) {
     let bw = u.button_width(label, 28.0, false).max(108.0);
     // Name the window the button would take. / Nêu rõ nút này sẽ đưa cửa sổ nào.
     let which = match &d.back {
-        Some((app, title)) if app.is_empty() => title.clone(),
-        Some((app, title)) => {
-            let name = profiles::display_name(app);
-            if title.is_empty() || title.contains(&name) {
-                if title.is_empty() { name } else { title.clone() }
-            } else {
-                format!("{name}: {title}")
-            }
-        }
+        Some((app, title)) => window_name(app, title),
         None => t("no window used yet", "chưa có cửa sổ nào vừa dùng").to_string(),
     };
-    let which = u.shorten(&format!("Win+Alt+C · {which}"), Size::Small, Ui::text_room(bw) - 2.0);
+    let which = with_key(cfg, Command::BringBack, &which);
+    let which = u.shorten(&which, Size::Small, Ui::text_room(bw) - 2.0);
     u.row(
         y,
         ROW,
@@ -1309,8 +1406,13 @@ fn page_screens(u: &mut Ui, d: &UiData) {
     u.button(X0 + W0 - 12.0 - bw, y + 10.0, bw, 28.0, label, None, c.surface2, Action::BringBack);
     u.row_rule(y + ROW);
 
-    let parts: [(&str, u8); 4] = [("75%", 75), ("60%", 60), ("44%", 44), ("25%", 25)];
-    let part_w = u.segmented_width(&parts.map(|p| p.0), 52.0);
+    // A value typed into the settings file is shown too. / Giá trị ghi tay trong tệp cài đặt cũng hiện ra.
+    let mut parts = vec![75u8, 60, 44];
+    if !parts.contains(&cfg.rescue_pct) {
+        parts.push(cfg.rescue_pct);
+    }
+    let parts: Vec<(String, u8)> = parts.into_iter().map(|p| (format!("{p}%"), p)).collect();
+    let part_w = u.segmented_width(&parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), 52.0);
     u.row(
         y + ROW,
         ROW,
@@ -1324,7 +1426,7 @@ fn page_screens(u: &mut Ui, d: &UiData) {
     );
     let items: Vec<(&str, bool, Action)> = parts
         .iter()
-        .map(|(name, n)| (*name, cfg.rescue_pct == *n, Action::RescuePct(*n)))
+        .map(|(name, n)| (name.as_str(), cfg.rescue_pct == *n, Action::RescuePct(*n)))
         .collect();
     u.segmented(X0 + W0 - 12.0, y + ROW * 1.5, &items, 52.0);
     u.row_rule(y + ROW * 2.0);
@@ -1343,32 +1445,38 @@ fn page_screens(u: &mut Ui, d: &UiData) {
     u.toggle(X0 + W0 - 16.0, y + ROW * 2.5, cfg.rescue_new, Action::RescueNew);
 }
 
+/// Apps page: the roles of the apps, or the windows that are not arranged.
+/// Trang Ứng dụng: vai trò của các ứng dụng, hoặc các cửa sổ không được xếp.
 fn page_apps(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
     let c = u.p.colors;
     let cfg = &d.cfg;
+    let skipped = format!("{} ({})", t("Not arranged", "Không được xếp"), d.skipped.len());
+    let views = [t("Roles of apps", "Vai trò ứng dụng"), skipped.as_str()];
+    let width = u.segmented_width(&views, 120.0);
+    let items = [
+        (views[0], !u.st.skipped, Action::ShowSkipped(false)),
+        (views[1], u.st.skipped, Action::ShowSkipped(true)),
+    ];
+    u.segmented(X0 + width, Y0 + 16.0, &items, 120.0);
+    let legend = if u.st.skipped {
+        t(
+            "Windows on screen that are not in the layout right now, and why",
+            "Các cửa sổ đang hiện mà lúc này không nằm trong bố cục, và lý do",
+        )
+    } else {
+        t(
+            "Main: the big cell · Side column: narrow strip · Leave alone: never moved",
+            "Chính: ô lớn · Cột phụ: dải hẹp bên cạnh · Để yên: không bao giờ di chuyển",
+        )
+    };
+    u.p.text(legend, X0 + 4.0, Y0 + 36.0, W0 - 8.0, 26.0, Size::Small, c.text3, Align::Left);
+    if u.st.skipped {
+        return skipped_list(u, d);
+    }
+
     let list = d.apps();
-
-    let y = Y0;
-    let title = t("Apps", "Ứng dụng");
-    let title_w = u.p.text_width(title, Size::Item) + 6.0;
-    u.p.text(title, X0 + 4.0, y, title_w, 32.0, Size::Item, c.text, Align::Left);
-    let legend = t(
-        "Main: the big cell · Side column: narrow strip · Leave alone: never moved",
-        "Chính: ô lớn · Cột phụ: dải hẹp bên cạnh · Để yên: không bao giờ di chuyển",
-    );
-    u.p.text(
-        legend,
-        X0 + 4.0 + title_w + 12.0,
-        y + 1.0,
-        W0 - title_w - 20.0,
-        32.0,
-        Size::Small,
-        c.text3,
-        Align::Left,
-    );
-
-    let y = y + 38.0;
-    let h = Y0 + H0 - y;
+    let y = Y0 + LIST_TOP;
+    let h = LIST_H;
     u.card(X0, y, W0, h);
     if list.is_empty() {
         u.p.text(
@@ -1396,7 +1504,9 @@ fn page_apps(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
         if ry + APP_ROW < top || ry > bottom {
             // Out of view, but Tab still gets there. / Đang khuất nhưng Tab vẫn tới được.
             u.tabs.push(Action::RoleMenu(app.clone()));
-            u.tabs.push(Action::ClearRole(app.clone()));
+            if cfg.roles.contains_key(app) {
+                u.tabs.push(Action::ClearRole(app.clone()));
+            }
             continue;
         }
         let last = d.last_app.as_deref() == Some(app.as_str());
@@ -1419,23 +1529,23 @@ fn page_apps(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
         }
         u.p.text_cut(&sub, X0 + 50.0, ry + 23.0, name_w, 16.0, Size::Small, c.text3, Align::Left);
         u.select(x_role, ry + 9.0, 176.0, 28.0, &role_label(cfg, app), Action::RoleMenu(app.clone()));
-        // Clear: back to the default role. / Xoá: trở về vai trò mặc định.
-        let b = u.register(x_clear, ry + 11.0, 24.0, 24.0, Action::ClearRole(app.clone()));
-        if b.focus {
-            u.focus_ring(x_clear, ry + 11.0, 24.0, 24.0, 12.0, c.surface2);
+        // Clear: back to the default role. Only where the user chose one.
+        // Xoá: trở về vai trò mặc định. Chỉ có ở ứng dụng mà người dùng đã chọn vai trò.
+        if cfg.roles.contains_key(app) {
+            u.round_button(x_clear, ry + 11.0, "\u{E711}", Action::ClearRole(app.clone()));
         }
-        if b.hover {
-            let bg = u.hover_bg(&b, c.surface3);
-            u.p.fill(x_clear, ry + 11.0, 24.0, 24.0, 12.0, bg);
-        }
-        let mark = if cfg.roles.contains_key(app) { c.text2 } else { mix(c.text3, c.surface2, 0.5) };
-        u.p.text("\u{E711}", x_clear, ry + 11.0, 24.0, 24.0, Size::GlyphSmall, mark, Align::Center);
         if i + 1 < list.len() {
             u.p.rule(X0 + 12.0, ry + APP_ROW - d1, W0 - 24.0, c.border);
         }
     }
     u.limit = None;
     u.p.unclip();
+    scroll_bar(u, top, bottom, total, scroll, max_scroll)
+}
+
+/// Scroll bar of a list, when it is longer than its card. / Thanh cuộn của một danh sách, khi nó dài hơn thẻ.
+fn scroll_bar(u: &mut Ui, top: f32, bottom: f32, total: f32, scroll: f32, max_scroll: f32) -> (f32, Option<ScrollBar>) {
+    let c = u.p.colors;
     if max_scroll <= 0.0 {
         return (0.0, None);
     }
@@ -1457,12 +1567,189 @@ fn page_apps(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
     (max_scroll, Some(bar))
 }
 
-fn key_cap(u: &Ui, x: f32, y: f32, keys: &str, desc: &str, desc_w: f32) {
+/// The windows that are not arranged, with the reason and what to do about it.
+/// Các cửa sổ không được xếp, kèm lý do và cách xử lý.
+fn skipped_list(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
     let c = u.p.colors;
-    let w = (u.p.text_width(keys, Size::Key) + 16.0).max(34.0);
-    u.p.fill_border(x, y + 4.0, w, 24.0, 6.0, c.surface3, c.border_strong);
-    u.p.text(keys, x, y + 4.0, w, 24.0, Size::Key, c.text, Align::Center);
-    u.p.text(desc, x + 96.0, y, desc_w, 32.0, Size::Small, c.text2, Align::Left);
+    let cfg = &d.cfg;
+
+    // The window used last. / Cửa sổ vừa dùng.
+    let y = Y0 + LIST_TOP;
+    u.card(X0, y, W0, ROW);
+    let held = d.this.as_ref().is_some_and(|t| t.1);
+    let label = if held { t("Arrange again", "Xếp lại") } else { t("Leave alone", "Để yên") };
+    let bw = u.button_width(label, 28.0, false).max(108.0);
+    let name = match &d.this {
+        Some((name, _)) => name.as_str(),
+        None => t("no window used yet", "chưa có cửa sổ nào vừa dùng"),
+    };
+    let name = with_key(cfg, Command::Hold, name);
+    let name = u.shorten(&name, Size::Small, Ui::text_room(bw) - 2.0);
+    u.row(
+        y,
+        ROW,
+        Some((Tone::Blue, "\u{E718}", Size::GlyphSmall)),
+        t("Window used last", "Cửa sổ vừa dùng"),
+        Some(&name),
+        Ui::text_room(bw),
+    );
+    if d.this.is_some() {
+        u.button(X0 + W0 - 12.0 - bw, y + 10.0, bw, 28.0, label, None, c.surface2, Action::Hold);
+    }
+
+    let (y, h) = (y + ROW + GAP, SKIPPED_H);
+    u.card(X0, y, W0, h);
+    if d.skipped.is_empty() {
+        u.p.text(
+            t("Every window on screen is arranged.", "Mọi cửa sổ đang hiện đều được xếp."),
+            X0,
+            y,
+            W0,
+            h,
+            Size::Body,
+            c.text3,
+            Align::Center,
+        );
+        return (0.0, None);
+    }
+    let d1 = u.p.px();
+    let (top, bottom) = (y + d1, y + h - d1);
+    let total = d.skipped.len() as f32 * APP_ROW;
+    let max_scroll = (total - (bottom - top)).max(0.0);
+    let scroll = u.st.scroll.clamp(0.0, max_scroll);
+    u.p.clip(X0 + d1, top, W0 - 2.0 * d1, bottom - top);
+    u.limit = Some((top, bottom));
+    for (i, s) in d.skipped.iter().enumerate() {
+        let ry = top + i as f32 * APP_ROW - scroll;
+        let known = s.app != "?" && !s.app.is_empty();
+        let action = match s.why {
+            Why::Held | Why::Middle => Some(Action::Release(s.h)),
+            Why::Role | Why::Small if known => Some(Action::RoleOf(s.h, s.app.clone())),
+            _ => None,
+        };
+        if ry + APP_ROW < top || ry > bottom {
+            u.tabs.extend(action);
+            continue;
+        }
+        u.app_tile(X0 + 12.0, ry + 9.0, 28.0, &s.app);
+        let w = 176.0;
+        let x = X0 + W0 - 16.0 - w;
+        let name_w = if action.is_some() { x - 8.0 - (X0 + 50.0) } else { W0 - 66.0 };
+        u.p.text_cut(&s.title, X0 + 50.0, ry + 4.0, name_w, 20.0, Size::Item, c.text, Align::Left);
+        let sub = if known {
+            format!("{} · {}", profiles::display_name(&s.app), why_text(s.why))
+        } else {
+            why_text(s.why).to_string()
+        };
+        u.p.text_cut(&sub, X0 + 50.0, ry + 23.0, name_w, 16.0, Size::Small, c.text3, Align::Left);
+        match action {
+            Some(a @ Action::Release(_)) => {
+                u.button(x, ry + 9.0, w, 28.0, t("Arrange again", "Xếp lại"), None, c.surface2, a)
+            }
+            Some(a) => u.select(x, ry + 9.0, w, 28.0, &role_label_for(cfg, s), a),
+            None => {}
+        }
+        if i + 1 < d.skipped.len() {
+            u.p.rule(X0 + 12.0, ry + APP_ROW - d1, W0 - 24.0, c.border);
+        }
+    }
+    u.limit = None;
+    u.p.unclip();
+    scroll_bar(u, top, bottom, total, scroll, max_scroll)
+}
+
+/// Role button of a window left alone: a small tool shows what it is, not the default of its app.
+/// Nút vai trò của một cửa sổ đang để yên: tiện ích nhỏ thì hiện đúng như nó đang bị đối xử.
+fn role_label_for(cfg: &Config, s: &Skipped) -> String {
+    match s.why {
+        Why::Small => format!("{}: {}", t("Auto", "Tự động"), role_name(Role::Float)),
+        _ => role_label(cfg, &s.app),
+    }
+}
+
+/// Shortcuts page: one row per command. / Trang Phím tắt: mỗi lệnh một dòng.
+fn page_keys(u: &mut Ui, d: &UiData) {
+    let c = u.p.colors;
+    let cfg = &d.cfg;
+    let y = Y0;
+    u.card(X0, y, W0, 9.0 * APP_ROW);
+    let icons = [
+        (Tone::Blue, "\u{E80A}"),
+        (Tone::Sky, "\u{E7F4}"),
+        (Tone::Gray, "\u{E7A7}"),
+        (Tone::Green, "\u{E768}"),
+        (Tone::Green, "\u{E740}"),
+        (Tone::Purple, "\u{E8AB}"),
+        (Tone::Amber, "\u{E73F}"),
+        (Tone::Pink, "\u{E74A}"),
+        (Tone::Orange, "\u{E718}"),
+    ];
+    let w = 208.0;
+    let x_back = X0 + W0 - 10.0 - 24.0;
+    let x_key = x_back - 6.0 - w;
+    for (i, ((cmd, id, _), (tone, glyph))) in Command::ALL.into_iter().zip(icons).enumerate() {
+        let ry = y + i as f32 * APP_ROW;
+        if i > 0 {
+            u.row_rule(ry);
+        }
+        let waiting = u.st.capture == Some(cmd);
+        let taken = d.taken.contains(&cmd) && cmd.key(cfg).is_some() && !waiting;
+        let warn = t("used by another program", "đang bị chương trình khác dùng");
+        u.row(
+            ry,
+            APP_ROW,
+            Some((tone, glyph, Size::GlyphSmall)),
+            cmd.name(),
+            taken.then_some(warn),
+            x_key - 12.0 - (X0 + 50.0),
+        );
+        let (kx, ky, kh) = (x_key, ry + 8.0, 30.0);
+        let b = u.register(kx, ky, w, kh, Action::Key(cmd));
+        if b.focus {
+            u.focus_ring(kx, ky, w, kh, 8.0, c.surface2);
+        }
+        let key = cmd.key_text(cfg);
+        let (text, color) = if waiting {
+            (t("Press the new keys…", "Bấm phím mới…").to_string(), c.text)
+        } else if key.is_empty() {
+            (t("No shortcut", "Không dùng phím").to_string(), c.text3)
+        } else {
+            (key, if taken { c.text3 } else { c.text })
+        };
+        if waiting {
+            u.selected_ring(kx, ky, w, kh, 8.0, c.surface, b.hover);
+        } else {
+            let bg = u.hover_bg(&b, c.surface3);
+            u.p.fill_border(kx, ky, w, kh, 8.0, bg, c.border_strong);
+        }
+        u.p.text(&text, kx + 6.0, ky, w - 12.0, kh, Size::Key, color, Align::Center);
+        // Back to the default, only when it was changed. / Về mặc định, chỉ có khi đã đổi.
+        if cfg.keys.contains_key(id) {
+            u.round_button(x_back, ry + 11.0, "\u{E7A7}", Action::KeyDefault(cmd));
+        }
+    }
+
+    let y = y + 9.0 * APP_ROW + GAP;
+    let h = Y0 + H0 - y;
+    u.card(X0, y, W0, h);
+    let label = t("All defaults", "Về mặc định");
+    let bw = u.button_width(label, 28.0, false).max(100.0);
+    let tips = [
+        t("Click a shortcut, then press the new keys", "Bấm vào một ô phím rồi bấm tổ hợp mới"),
+        t("Esc: keep the old one · Delete: no shortcut", "Esc: giữ phím cũ · Delete: không dùng phím"),
+        t(
+            "Win and a key, or two of Ctrl, Alt, Shift and a key",
+            "Win kèm một phím, hoặc hai trong Ctrl, Alt, Shift kèm một phím",
+        ),
+    ];
+    for (i, tip) in tips.iter().enumerate() {
+        let ty = y + (h - 72.0) / 2.0 + i as f32 * 24.0;
+        u.p.circle(X0 + 22.0, ty + 12.0, 2.0, c.text3);
+        u.p.text(tip, X0 + 34.0, ty, W0 - 34.0 - bw - 28.0, 24.0, Size::Small, c.text2, Align::Left);
+    }
+    if !cfg.keys.is_empty() {
+        u.button(X0 + W0 - 12.0 - bw, y + h / 2.0 - 14.0, bw, 28.0, label, None, c.surface2, Action::KeysDefault);
+    }
 }
 
 fn page_about(u: &mut Ui, d: &UiData) {
@@ -1488,24 +1775,6 @@ fn page_about(u: &mut Ui, d: &UiData) {
     );
 
     y += 72.0 + GAP;
-    u.card(X0, y, W0, KEYS_H);
-    u.p.text(t("Shortcuts", "Phím tắt"), X0 + 16.0, y + 6.0, 200.0, 28.0, Size::Item, c.text, Align::Left);
-    let keys = [
-        ("Win+Alt+A", t("Arrange the current monitor", "Sắp xếp màn hình đang dùng")),
-        ("Win+Alt+S", t("Arrange every monitor", "Sắp xếp mọi màn hình")),
-        ("Win+Alt+W", t("Try another layout", "Đổi sang kiểu chia khác")),
-        ("Win+Alt+E", t("Reset this monitor's ratios", "Đặt lại tỉ lệ màn hình này")),
-        ("Win+Alt+C", t("Bring a window to the middle", "Đưa cửa sổ về giữa")),
-        ("Win+Alt+Z", t("Undo", "Hoàn tác")),
-        ("Win+Alt+Q", t("Auto arrange on/off", "Bật/tắt tự động sắp xếp")),
-    ];
-    let col = (W0 - 32.0) / 2.0;
-    for (i, (k, desc)) in keys.iter().enumerate() {
-        let (cx, cy) = ((i / 4) as f32, (i % 4) as f32);
-        key_cap(u, X0 + 16.0 + cx * col, y + 38.0 + cy * 32.0, k, desc, col - 104.0);
-    }
-
-    y += KEYS_H + GAP;
     u.card(X0, y, W0, ROW);
     let label = t("Open folder", "Mở thư mục");
     let bw = u.button_width(label, 28.0, false).max(100.0);
@@ -1524,7 +1793,7 @@ fn page_about(u: &mut Ui, d: &UiData) {
     u.button(X0 + W0 - 12.0 - bw, y + 10.0, bw, 28.0, label, None, c.surface2, Action::OpenFolder);
 
     y += ROW + GAP;
-    u.card(X0, y, W0, Y0 + H0 - y);
+    u.card(X0, y, W0, NOTES_H);
     u.p.text(t("Good to know", "Lưu ý"), X0 + 16.0, y + 6.0, 200.0, 28.0, Size::Item, c.text, Align::Left);
     let notes = [
         t(
@@ -1539,9 +1808,25 @@ fn page_about(u: &mut Ui, d: &UiData) {
             "Apps run as administrator can be moved only if this app runs the same way.",
             "Ứng dụng chạy quyền quản trị chỉ xếp được khi phần mềm này cũng chạy quyền đó.",
         ),
+        t(
+            "Undo goes back up to 20 steps, one arrange at a time.",
+            "Hoàn tác lùi được tới 20 bước, mỗi lần sắp xếp là một bước.",
+        ),
+        t(
+            "A window left alone stays so until it closes, is hidden to the tray, or this app exits.",
+            "Cửa sổ được để yên giữ như vậy tới khi nó đóng, ẩn xuống khay hoặc phần mềm này thoát.",
+        ),
+        t(
+            "To leave every window of an app alone, choose its role in Apps.",
+            "Muốn để yên mọi cửa sổ của một ứng dụng thì chọn vai trò ở trang Ứng dụng.",
+        ),
+        t(
+            "An app that stops at a minimum size gets a cell it fits in next time.",
+            "Ứng dụng không thu nhỏ hơn được nữa thì lần sau được chia ô vừa với nó.",
+        ),
     ];
     for (i, note) in notes.iter().enumerate() {
-        let ny = y + 36.0 + i as f32 * 24.0;
+        let ny = y + 36.0 + i as f32 * 26.0;
         u.p.circle(X0 + 22.0, ny + 12.0, 2.0, c.text3);
         u.p.text(note, X0 + 34.0, ny, W0 - 50.0, 24.0, Size::Small, c.text2, Align::Left);
     }
@@ -1568,6 +1853,7 @@ pub fn paint(p: &Painter, d: &UiData, st: &ViewState) -> Painted {
         Page::Layout => page_layout(&mut u, d),
         Page::Screens => page_screens(&mut u, d),
         Page::Apps => (max_scroll, bar) = page_apps(&mut u, d),
+        Page::Keys => page_keys(&mut u, d),
         Page::About => page_about(&mut u, d),
     }
     if let Some(text) = &st.toast {
@@ -1596,6 +1882,7 @@ fn toast(u: &Ui, text: &str) {
 mod tests {
     use super::*;
     use crate::draw::{palette, start_gdiplus, Fonts, Surface};
+    use crate::keys::Hotkey;
 
     fn render(d: &UiData, st: &ViewState, scale: f32, dark: bool) -> (Painted, Vec<String>, Vec<u8>) {
         start_gdiplus();
@@ -1620,11 +1907,30 @@ mod tests {
         plain.cfg.keep_position = false;
         plain.back = Some(("antigravity ide.exe".into(), "một tiêu đề rất dài ".repeat(12)));
         let mut all_cut: Vec<String> = Vec::new();
+        // Changed and switched-off shortcuts, a size typed by hand. / Phím đã đổi, phím đã tắt, cỡ ghi tay.
+        plain.cfg.keys.insert("back".into(), Hotkey::parse("Ctrl+Win+Alt+Shift+PgDn"));
+        plain.cfg.keys.insert("auto".into(), Hotkey::parse("Ctrl+Win+Alt+Shift+Insert"));
+        plain.cfg.keys.insert("hold".into(), None);
+        plain.cfg.rescue_pct = 90;
+        plain.cfg.set_style(Style::Fixed);
+        manual.cfg.set_style(Style::Even);
+        plain.taken = Command::ALL.map(|c| c.0).to_vec();
+        for (i, why) in [Why::Middle, Why::FixedSize, Why::Zoomed].into_iter().enumerate() {
+            let s = Skipped { h: 201 + i as isize, app: "?".into(), title: "một tiêu đề rất dài ".repeat(9), why };
+            plain.skipped.push(s);
+        }
+        plain.this = Some(("một tiêu đề rất dài ".repeat(12), true));
+        let views = |page| match page {
+            Page::Apps | Page::Keys => vec![false, true],
+            _ => vec![false],
+        };
         for (d, vi) in [(&d, true), (&d, false), (&manual, true), (&manual, false), (&plain, true), (&plain, false)] {
             crate::lang::force(vi);
             for scale in [1.0, 1.5, 2.5] {
-                for page in Page::ALL {
+                for (page, second) in Page::ALL.into_iter().flat_map(|p| views(p).into_iter().map(move |v| (p, v))) {
                     let st = ViewState {
+                        skipped: second,
+                        capture: second.then_some(Command::Undo),
                         toast: Some("Đã lưu. Bấm Sắp xếp để áp dụng cho cửa sổ.".into()),
                         ..ViewState::new(page)
                     };
@@ -1682,7 +1988,9 @@ mod tests {
             Action::ArrangeHere,
             Action::ArrangeAll,
             Action::NextLayout,
+            Action::Equalize,
             Action::Undo,
+            Action::ShowSkipped(true),
             Action::Gap(16),
             Action::Language(Lang::En),
             Action::Autostart,
@@ -1690,10 +1998,9 @@ mod tests {
             assert!(has(Page::Overview, a.clone()), "{a:?}");
         }
         for a in [
-            Action::SmartShape,
-            Action::SmartRatio,
+            Action::Style(Style::ByApp),
+            Action::Style(Style::Fixed),
             Action::KeepPosition,
-            Action::RespectMin,
             Action::SkipSmall,
             Action::MaxTiles(0),
             Action::MaxTiles(99),
@@ -1711,7 +2018,30 @@ mod tests {
             assert!(has(Page::Screens, a.clone()), "{a:?}");
         }
         assert!(has(Page::Apps, Action::RoleMenu("chrome.exe".into())));
-        assert!(has(Page::Apps, Action::ClearRole("chrome.exe".into())));
+        // The × is there only for a role the user chose. / Dấu × chỉ có khi người dùng đã chọn vai trò.
+        assert!(!has(Page::Apps, Action::ClearRole("chrome.exe".into())));
+        assert!(has(Page::Apps, Action::ClearRole("windowsterminal.exe".into())));
+        for (cmd, _, _) in Command::ALL {
+            assert!(has(Page::Keys, Action::Key(cmd)), "{cmd:?}");
+            assert!(!has(Page::Keys, Action::KeyDefault(cmd)), "{cmd:?}");
+        }
+        assert!(!has(Page::Keys, Action::KeysDefault));
+        let st = ViewState { skipped: true, ..ViewState::new(Page::Apps) };
+        let hits = render(&d, &st, 1.0, true).0.hits;
+        let has = |a: Action| hits.iter().any(|h| h.action == a);
+        assert!(has(Action::Hold));
+        assert!(has(Action::Release(101)));
+        assert!(has(Action::RoleOf(102, "obs64.exe".into())));
+        assert!(has(Action::RoleOf(103, "calculatorapp.exe".into())));
+        // Nothing can be done here about a pinned window. / Cửa sổ ghim thì ở đây không làm gì được.
+        assert!(!hits.iter().any(|h| matches!(h.action, Action::Release(104) | Action::RoleOf(104, _))));
+        let has = |page: Page, action: Action| {
+            render(&d, &ViewState::new(page), 1.0, true)
+                .0
+                .hits
+                .iter()
+                .any(|h| h.action == action)
+        };
         assert!(has(Page::About, Action::OpenFolder));
         assert!(has(Page::About, Action::ToggleAuto));
         assert!(!has(Page::About, Action::Autostart));

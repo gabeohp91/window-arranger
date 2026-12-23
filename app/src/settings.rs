@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_BACK, VK_CONTROL, VK_DELETE, VK_LWIN, VK_MENU, VK_RWIN,
     VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
     VK_UP,
 };
@@ -33,12 +34,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, IDYES, MF_STRING, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use crate::draw::{palette, start_gdiplus, Fonts, Painter, Surface};
 use crate::icon::{make_hicon, render};
+use crate::keys::Hotkey;
 use crate::lang::t;
 use crate::ui::{self, Action, Hit, Page, UiData, ViewState, H, W};
 use crate::{wide, Command};
@@ -212,6 +214,7 @@ pub fn open(page: Option<Page>, activate: bool) {
     if let Some(hwnd) = with(|w| {
         if let Some(p) = page {
             w.st.page = p;
+            w.st.skipped = false;
             w.st.scroll = 0.0;
         }
         w.stale = true;
@@ -414,10 +417,14 @@ fn menu_at(hwnd: HWND, hit: &Hit, items: &[(u32, String, bool)]) -> u32 {
 /// Do what the clicked area stands for. The window state is not held while a menu is open.
 /// Thực hiện việc gắn với vùng vừa bấm. Không giữ trạng thái cửa sổ trong lúc menu mở.
 fn act(hwnd: HWND, hit: Hit) {
+    if !matches!(hit.action, Action::Key(_)) {
+        end_capture();
+    }
     match hit.action.clone() {
         Action::Page(page) => {
             with(|w| {
                 w.st.page = page;
+                w.st.skipped = false;
                 w.st.scroll = 0.0;
                 w.st.focus = None;
                 w.stale = true;
@@ -431,10 +438,37 @@ fn act(hwnd: HWND, hit: Hit) {
         Action::Gap(g) => crate::edit_config(|c| c.gap = g, true),
         Action::Language(l) => crate::set_language(l),
         Action::Autostart => crate::toggle_autostart(),
-        Action::SmartShape => crate::edit_config(|c| c.smart_shape = !c.smart_shape, true),
-        Action::SmartRatio => crate::edit_config(|c| c.smart_ratio = !c.smart_ratio, true),
+        Action::Equalize => crate::run(Command::Equalize),
+        Action::Hold => crate::run(Command::Hold),
+        Action::Release(h) => crate::release(h),
+        Action::ShowSkipped(on) => {
+            with(|w| {
+                w.st.page = Page::Apps;
+                w.st.skipped = on;
+                w.st.scroll = 0.0;
+                w.st.focus = None;
+                w.stale = true;
+            });
+        }
+        Action::Key(cmd) => {
+            let on = with(|w| {
+                let on = w.st.capture != Some(cmd);
+                let was = w.st.capture.is_some();
+                w.st.capture = on.then_some(cmd);
+                (on, was)
+            });
+            // Off while a new key is pressed, so that the keys in use reach this window too.
+            // Tạm tắt trong lúc bấm phím mới, để các phím đang dùng cũng tới được cửa sổ này.
+            match on {
+                Some((true, false)) => crate::pause_keys(true),
+                Some((false, _)) => crate::pause_keys(false),
+                _ => {}
+            }
+        }
+        Action::KeyDefault(cmd) => apply_key(cmd, Some(cmd.default_key())),
+        Action::KeysDefault => crate::reset_keys(),
+        Action::Style(s) => crate::edit_config(|c| c.set_style(s), true),
         Action::KeepPosition => crate::edit_config(|c| c.keep_position = !c.keep_position, true),
-        Action::RespectMin => crate::edit_config(|c| c.respect_min = !c.respect_min, true),
         Action::SkipSmall => crate::edit_config(|c| c.skip_small = !c.skip_small, true),
         Action::MaxTiles(n) => crate::edit_config(|c| c.max_tiles = n, true),
         Action::Forget => {
@@ -453,12 +487,18 @@ fn act(hwnd: HWND, hit: Hit) {
                 crate::forget();
             }
         }
-        Action::RoleMenu(app) => {
+        Action::RoleMenu(ref app) | Action::RoleOf(_, ref app) => {
+            let app = app.clone();
+            // A small tool is left alone by default, whatever its app. / Tiện ích nhỏ mặc định được để yên, bất kể ứng dụng.
+            let max_box = match hit.action {
+                Action::RoleOf(h, _) => crate::win::has_max_box(h as HWND),
+                _ => true,
+            };
             let Some(cfg) = with(|w| w.data.as_ref().map(|d| d.cfg.clone())).flatten() else {
                 return;
             };
             let current = cfg.roles.get(&app).copied();
-            let default = cfg.default_role(&app, true);
+            let default = cfg.default_role(&app, max_box);
             let mut items: Vec<(u32, String, bool)> = Role::ALL
                 .iter()
                 .enumerate()
@@ -470,7 +510,27 @@ fn act(hwnd: HWND, hit: Hit) {
                 format!("{} ({})", t("Default", "Theo mặc định"), ui::role_name(default)),
                 current.is_none(),
             ));
+            if let Some((w, h)) = cfg.mins.get(&app) {
+                let size = [(*w, t("wide", "ngang")), (*h, t("high", "cao"))]
+                    .iter()
+                    .filter(|x| x.0 > 0)
+                    .map(|x| format!("{} {}", x.1, x.0))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                items.push((0, String::new(), false));
+                items.push((
+                    10,
+                    format!("{} ({size})", t("Forget the learned minimum size", "Quên cỡ tối thiểu đã học")),
+                    false,
+                ));
+            }
             match menu_at(hwnd, &hit, &items) {
+                10 => crate::edit_config(
+                    |c| {
+                        c.mins.remove(&app);
+                    },
+                    true,
+                ),
                 9 => crate::set_role(&app, None),
                 n @ 1..=4 => crate::set_role(&app, Some(Role::ALL[n as usize - 1])),
                 _ => return,
@@ -492,6 +552,73 @@ fn act(hwnd: HWND, hit: Hit) {
         Action::RescueNew => crate::edit_config(|c| c.rescue_new = !c.rescue_new, false),
     }
     refresh();
+}
+
+/// Waiting for a new shortcut. / Đang chờ phím tắt mới.
+pub fn capturing() -> bool {
+    with(|w| w.st.capture.is_some()) == Some(true)
+}
+
+/// Stop waiting for a new shortcut. / Thôi chờ phím tắt mới.
+fn end_capture() {
+    if with(|w| w.st.capture.take()).flatten().is_some() {
+        crate::pause_keys(false);
+        refresh();
+    }
+}
+
+fn apply_key(cmd: Command, key: Option<Hotkey>) {
+    crate::pause_keys(true);
+    let result = crate::set_key(cmd, key);
+    crate::resume_keys();
+    if let Err(why) = result {
+        say(&why);
+    }
+    refresh();
+}
+
+/// A key pressed while waiting for a new shortcut. Returns false when the window is not waiting.
+/// Một phím được bấm trong lúc chờ phím tắt mới. Trả về false khi cửa sổ không chờ.
+fn captured(vk: u16) -> bool {
+    let Some(cmd) = with(|w| w.st.capture).flatten() else {
+        return false;
+    };
+    // The modifiers alone: wait for the key. / Mới có phím bổ trợ: chờ phím chính.
+    if matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN) {
+        return true;
+    }
+    let down = |k: u16| unsafe { GetKeyState(k as i32) < 0 };
+    let mut mods = 0;
+    for (on, m) in [
+        (down(VK_CONTROL), MOD_CONTROL),
+        (down(VK_MENU), MOD_ALT),
+        (down(VK_SHIFT), MOD_SHIFT),
+        (down(VK_LWIN) || down(VK_RWIN), MOD_WIN),
+    ] {
+        if on {
+            mods |= m;
+        }
+    }
+    if mods == 0 && vk == VK_ESCAPE {
+        end_capture();
+        return true;
+    }
+    if mods == 0 && matches!(vk, VK_DELETE | VK_BACK) {
+        with(|w| w.st.capture = None);
+        apply_key(cmd, None);
+        return true;
+    }
+    let key = Hotkey { mods, vk };
+    if !key.usable() {
+        say(t(
+            "Use Win and a key, or two of Ctrl, Alt, Shift and a key.",
+            "Cần Win kèm một phím, hoặc hai trong Ctrl, Alt, Shift kèm một phím.",
+        ));
+        return true;
+    }
+    with(|w| w.st.capture = None);
+    apply_key(cmd, Some(key));
+    true
 }
 
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -547,7 +674,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         }
         WM_LBUTTONDOWN => {
             let at = point(lparam);
-            SetFocus(hwnd);
+            // Only when already in front: a click sent by another program must not raise the window.
+            // Chỉ khi cửa sổ đã ở trước: cú bấm do chương trình khác gửi tới không được kéo cửa sổ lên.
+            if GetForegroundWindow() == hwnd {
+                SetFocus(hwnd);
+            }
             SetCapture(hwnd);
             with(|w| {
                 w.st.mouse = at;
@@ -593,7 +724,15 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             invalidate(hwnd);
             0
         }
+        WM_SYSKEYDOWN if captured(wparam as u16) => 0,
+        // No menu bar here: Alt alone must not freeze the window, nor Alt with a letter beep.
+        // Cửa sổ không có thanh menu: Alt đứng riêng không được làm cửa sổ khựng, Alt kèm chữ không kêu bíp.
+        WM_SYSKEYUP if wparam as u16 == VK_MENU => 0,
+        WM_SYSCHAR if wparam != 0x20 => 0,
         WM_KEYDOWN => {
+            if captured(wparam as u16) {
+                return 0;
+            }
             match wparam as u16 {
                 VK_TAB => {
                     let back = GetKeyState(VK_SHIFT as i32) < 0;
@@ -614,7 +753,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
                     });
                     invalidate(hwnd);
                 }
-                VK_SPACE | VK_RETURN => {
+                // Not while held down: the key may still be the one just chosen as a shortcut.
+                // Không tính lúc đang giữ phím: đó có thể là phím vừa được chọn làm phím tắt.
+                VK_SPACE | VK_RETURN if lparam & (1 << 30) == 0 => {
                     let hit = with(|w| {
                         let focus = w.st.focus.as_ref()?;
                         w.hits.iter().find(|h| h.action == *focus).cloned()
@@ -692,6 +833,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_ACTIVATE => {
+            if wparam & 0xFFFF == 0 {
+                end_capture();
+            }
             refresh();
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -701,6 +845,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_REFRESH);
+            end_capture();
             if let Some(w) = WINDOW.with(|o| o.try_borrow_mut().ok().and_then(|mut m| m.take())) {
                 for i in w.icons {
                     DestroyIcon(i);
@@ -742,12 +887,12 @@ pub fn capture(folder: &str, scale: f32) -> std::io::Result<usize> {
     std::fs::create_dir_all(folder)?;
     let fonts = Fonts::new(scale);
     let mut files = 0;
-    let mut save = |d: &UiData, page: Page, dark: bool, name: String| -> std::io::Result<()> {
+    let mut draw = |d: &UiData, st: &ViewState, dark: bool, name: String| -> std::io::Result<()> {
         let surface = Surface::new((W * scale).round() as i32, (H * scale).round() as i32)
             .ok_or_else(|| std::io::Error::other("no surface"))?;
         {
             let p = Painter::new(&surface, scale, palette(dark), &fonts);
-            ui::paint(&p, d, &ViewState::new(page));
+            ui::paint(&p, d, st);
         }
         std::fs::write(std::path::Path::new(folder).join(name), surface.to_bmp())?;
         files += 1;
@@ -760,7 +905,7 @@ pub fn capture(folder: &str, scale: f32) -> std::io::Result<usize> {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             for page in Page::ALL {
-                save(&sample, page, dark, format!("settings_{}_{theme}_{lang}.bmp", page.code()))?;
+                draw(&sample, &ViewState::new(page), dark, format!("settings_{}_{theme}_{lang}.bmp", page.code()))?;
             }
             let mut off = sample.clone();
             off.cfg.auto = false;
@@ -768,7 +913,17 @@ pub fn capture(folder: &str, scale: f32) -> std::io::Result<usize> {
             off.preview = off.preview.map(|p| ui::Preview::empty(p.area, 1));
             off.open.clear();
             off.last_app = None;
-            save(&off, Page::Overview, dark, format!("settings_overview_off_{theme}_{lang}.bmp"))?;
+            draw(&off, &ViewState::new(Page::Overview), dark, format!("settings_overview_off_{theme}_{lang}.bmp"))?;
+            let st = ViewState {
+                skipped: true,
+                ..ViewState::new(Page::Apps)
+            };
+            draw(&sample, &st, dark, format!("settings_skipped_{theme}_{lang}.bmp"))?;
+            let st = ViewState {
+                capture: Some(Command::Hold),
+                ..ViewState::new(Page::Keys)
+            };
+            draw(&sample, &st, dark, format!("settings_keys_press_{theme}_{lang}.bmp"))?;
         }
     }
     Ok(files)

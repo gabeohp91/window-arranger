@@ -1,5 +1,40 @@
 # Nhật ký thay đổi / Changelog
 
+## 1.3.0 — 2026-12-23
+
+Đổi được phím tắt, để yên riêng một cửa sổ, hoàn tác nhiều bước, và Cài đặt gọn hơn.
+Shortcuts you can change, leaving a single window alone, undo in several steps, and simpler settings.
+
+### Thêm / Added
+- Trang Phím tắt: đổi, tắt hoặc trả từng phím về mặc định; ghi rõ phím nào đang bị chương trình khác dùng.
+  A Shortcuts page: change, switch off or reset each shortcut; it shows the ones another program holds.
+- "Để yên cửa sổ này" (Win+Alt+V) cho một cửa sổ, tới khi nó đóng hoặc phần mềm thoát. Bấm lại thì cửa sổ được xếp trở lại.
+  "Leave this window alone" (Win+Alt+V) for one window, until it closes or the app exits. Press again to arrange it again.
+- "Đưa lên ô đầu" (Win+Alt+X): cửa sổ đang dùng nhận ô đầu.
+  "Move to the first cell" (Win+Alt+X) gives the window in use the first cell.
+- Hoàn tác lùi được tới 20 bước.
+  Undo goes back up to 20 steps.
+- Trang Ứng dụng có danh sách cửa sổ không được xếp kèm lý do, và nút xếp lại hoặc đổi vai trò ngay tại đó.
+  The Apps page lists the windows that are not arranged, with the reason and a button to change it.
+- Tổng quan có nút "Đặt lại tỉ lệ". Menu vai trò có mục quên cỡ tối thiểu đã học của riêng ứng dụng đó.
+  Overview has a "Reset the ratios" button. The role menu can forget the learned minimum size of one app.
+
+### Thay đổi / Changed
+- Bấm Sắp xếp thêm lần nữa không còn đổi chỗ cửa sổ; việc đó nay là lệnh "Đưa lên ô đầu".
+  Pressing Arrange again no longer swaps windows; "Move to the first cell" does that now.
+- Hai công tắc kiểu chia và kích thước gộp thành một lựa chọn: Theo ứng dụng, Ô đều nhau, Cố định. Lựa chọn cũ được giữ.
+  The layout and size switches are now one choice: By app, Even cells, Fixed. Your old choice is kept.
+- Luôn tôn trọng cỡ tối thiểu của ứng dụng (bỏ công tắc).
+  Minimum sizes of apps are always respected (the switch is gone).
+- Bỏ mức 25% khi đưa về giữa; ai đang dùng mức này vẫn giữ được. Nút × ở trang Ứng dụng chỉ hiện khi đã chọn vai trò.
+  The 25% bring-back size is no longer offered, but kept for those who use it. The × on the Apps page shows only for a chosen role.
+
+### Sửa / Fixed
+- Chế độ tự động và việc tự đưa cửa sổ khuất về giữa không còn ngừng lại khi có chương trình cứ hiện rồi ẩn cửa sổ, hoặc đổi tiêu đề liên tục.
+  Auto mode and bringing back windows out of sight no longer stall while some program keeps showing and hiding a window or changing its title.
+- Khi bật tự động, mở một cửa sổ chỉ tính là một bước hoàn tác; lần Sắp xếp không làm gì di chuyển thì không tính.
+  In auto mode, opening a window is a single undo step; an arrange that moves nothing does not count.
+
 ## 1.2.0 — 2026-12-23
 
 "Đưa về giữa" không còn làm cửa sổ bị loại khỏi lần sắp xếp sau; cửa sổ Cài đặt áp dụng ngay và có hình xem trước.
