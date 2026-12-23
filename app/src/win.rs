@@ -21,10 +21,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindow, GetWindowPlacement, WINDOWPLACEMENT, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow,
-    ShowWindowAsync, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE,
+    ShowWindowAsync, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE,
 };
 
 use crate::config::Config;
@@ -456,6 +456,37 @@ pub fn bring_back(h: HWND, t: Rect, resize: bool) {
             ShowWindowAsync(h, SW_SHOWNOACTIVATE);
         }
         set_frame(h, t, resize);
+    }
+}
+
+/// Size a minimized window takes when restored, as its visible frame (the position is not used).
+/// Cỡ của cửa sổ đang thu nhỏ khi mở lại, tính theo khung nhìn thấy (không dùng vị trí).
+pub fn normal_size(h: HWND) -> Rect {
+    unsafe {
+        let mut wp: WINDOWPLACEMENT = zeroed();
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h, &mut wp) == 0 {
+            return Rect::default();
+        }
+        let r = from_rect(wp.rcNormalPosition);
+        // Resizable windows have an unseen border left, right and below. / Cửa sổ đổi cỡ được có viền ẩn ở trái, phải và dưới.
+        let edge = if resizable(h) { (7.0 * scale_of(monitor_of(h))).round() as i32 } else { 0 };
+        Rect::new(r.x, r.y, (r.w - 2 * edge).max(1), (r.h - edge).max(1))
+    }
+}
+
+/// Put a window above the others without activating it. Windows keeps a background program from
+/// placing a window above the one in use, so it goes through the always-on-top band and back.
+/// Đưa cửa sổ lên trên các cửa sổ khác mà không kích hoạt nó. Windows không cho chương trình nền đặt
+/// cửa sổ đè lên cửa sổ đang dùng, nên phải đi qua lớp "luôn ở trên" rồi trở lại.
+pub fn raise(h: HWND) {
+    let topmost = style(h, true) & WS_EX_TOPMOST != 0;
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    unsafe {
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        if !topmost {
+            SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
     }
 }
 

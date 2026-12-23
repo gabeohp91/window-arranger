@@ -21,7 +21,7 @@ use crate::lang::{is_vi, t, Lang};
 
 /// Size of the client area in logical pixels. / Kích thước vùng vẽ, theo điểm ảnh lô-gic.
 pub const W: f32 = 860.0;
-pub const H: f32 = 480.0;
+pub const H: f32 = 560.0;
 const OUTER: f32 = 8.0;
 const SIDE_W: f32 = 192.0;
 const SIDE_H: f32 = H - 2.0 * OUTER;
@@ -34,7 +34,9 @@ const Y0: f32 = OUTER + 12.0;
 const H0: f32 = SIDE_H - 24.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 48.0;
-const APP_ROW: f32 = 46.0;
+pub const APP_ROW: f32 = 46.0;
+/// Apps: height of the visible part of the list. / Ứng dụng: chiều cao phần danh sách nhìn thấy.
+pub const LIST_H: f32 = H0 - 38.0;
 /// Overview: height of the layout preview card. / Tổng quan: chiều cao thẻ xem trước bố cục.
 const PREVIEW_H: f32 = H0 - GAP - 3.0 * ROW;
 /// Overview: width of the button column in the preview card. / Tổng quan: bề rộng cột nút.
@@ -48,7 +50,7 @@ const KEYS_H: f32 = 38.0 + 4.0 * 32.0 + 8.0;
 const _: () = {
     assert!(PREVIEW_H >= 260.0);
     assert!(MAP_H >= 200.0);
-    assert!(5.0 * ROW + GAP + 2.0 * ROW + GAP + 80.0 <= H0);
+    assert!(5.0 * ROW + GAP + 2.0 * ROW + GAP + 160.0 <= H0);
     assert!(72.0 + GAP + KEYS_H + GAP + ROW + GAP + 108.0 <= H0);
 };
 
@@ -105,6 +107,8 @@ pub enum Action {
     /// Share of the screen area for a window brought back, in percent. / Phần trăm diện tích màn hình cho cửa sổ được đưa về.
     RescuePct(u8),
     RescueNew,
+    /// The scroll bar of the app list. / Thanh cuộn của danh sách ứng dụng.
+    Scroll,
 }
 
 /// Clickable area in real pixels of the window. / Vùng bấm được, theo điểm ảnh thật của cửa sổ.
@@ -208,6 +212,9 @@ pub struct UiData {
     /// Apps with a window open, topmost first. / Các ứng dụng đang có cửa sổ mở, trên cùng trước.
     pub open: Vec<String>,
     pub last_app: Option<String>,
+    /// App and title of the window "bring to the middle" would take.
+    /// Ứng dụng và tiêu đề của cửa sổ mà lệnh "đưa về giữa" sẽ nhận.
+    pub back: Option<(String, String)>,
     pub config_path: String,
 }
 
@@ -271,12 +278,15 @@ impl UiData {
             .map(String::from)
             .to_vec(),
             last_app: Some("chrome.exe".into()),
+            back: Some(("chrome.exe".into(), "Quarterly report – Google Docs".into())),
             config_path: "C:\\Users\\you\\AppData\\Roaming\\SapXepCuaSo\\config.ini".into(),
         }
     }
 
-    /// Apps in the list: open ones first, then those with a chosen role.
-    /// Các ứng dụng trong danh sách: đang mở trước, rồi tới các ứng dụng đã chọn vai trò.
+    /// Apps in the list: open ones first, then those with a chosen role, each part by name, so that
+    /// rows do not jump around when the user switches windows.
+    /// Các ứng dụng trong danh sách: đang mở trước, rồi tới các ứng dụng đã chọn vai trò, mỗi phần xếp
+    /// theo tên để các dòng không nhảy chỗ khi người dùng chuyển cửa sổ.
     pub fn apps(&self) -> Vec<String> {
         let mut list: Vec<String> = Vec::new();
         for app in self.open.iter().chain(self.cfg.roles.keys()) {
@@ -284,6 +294,7 @@ impl UiData {
                 list.push(app.clone());
             }
         }
+        list.sort_by_cached_key(|a| (!self.open.contains(a), profiles::display_name(a).to_lowercase(), a.clone()));
         list
     }
 }
@@ -294,10 +305,12 @@ pub struct ViewState {
     pub page: Page,
     /// Mouse in real pixels; (-1, -1) when outside. / Vị trí chuột theo điểm ảnh thật; (-1, -1) khi ở ngoài.
     pub mouse: (i32, i32),
-    pub pressed: Option<usize>,
-    pub focus: Option<usize>,
+    pub pressed: Option<Action>,
+    pub focus: Option<Action>,
     /// How far the app list is scrolled. / Danh sách ứng dụng đã cuộn xuống bao nhiêu.
     pub scroll: f32,
+    /// Short message at the bottom. / Lời báo ngắn ở đáy.
+    pub toast: Option<String>,
 }
 
 impl ViewState {
@@ -308,13 +321,49 @@ impl ViewState {
             pressed: None,
             focus: None,
             scroll: 0.0,
+            toast: None,
         }
+    }
+}
+
+/// Scroll bar of the app list, in real pixels. / Thanh cuộn của danh sách ứng dụng, theo điểm ảnh thật.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollBar {
+    pub top: f32,
+    pub track: f32,
+    pub thumb: f32,
+    pub len: f32,
+}
+
+impl ScrollBar {
+    /// Scroll position that puts the top of the thumb at `y`. / Vị trí cuộn khi đầu con trượt nằm ở `y`.
+    pub fn scroll_at(&self, y: f32, max: f32) -> f32 {
+        let room = (self.track - self.len).max(1.0);
+        ((y - self.top) / room * max).clamp(0.0, max)
+    }
+}
+
+/// Scroll position closest to `now` that shows the row of the control.
+/// Vị trí cuộn gần `now` nhất mà vẫn thấy dòng chứa điều khiển này.
+pub fn scroll_to(d: &UiData, action: &Action, now: f32) -> f32 {
+    let (Action::RoleMenu(app) | Action::ClearRole(app)) = action else {
+        return now;
+    };
+    match d.apps().iter().position(|a| a == app) {
+        Some(i) => {
+            let top = i as f32 * APP_ROW;
+            now.min(top).max(top + APP_ROW - LIST_H + 2.0)
+        }
+        None => now,
     }
 }
 
 pub struct Painted {
     pub hits: Vec<Hit>,
+    /// Every control of the page in Tab order. / Mọi điều khiển của trang theo thứ tự Tab.
+    pub tabs: Vec<Action>,
     pub max_scroll: f32,
+    pub bar: Option<ScrollBar>,
 }
 
 pub fn app_name() -> &'static str {
@@ -402,6 +451,7 @@ struct Ui<'a, 'b> {
     p: &'a Painter<'b>,
     st: &'a ViewState,
     hits: Vec<Hit>,
+    tabs: Vec<Action>,
     /// Vertical range where clicks count (inside the scrolled list). / Khoảng dọc được phép bấm (trong danh sách cuộn).
     limit: Option<(f32, f32)>,
 }
@@ -410,6 +460,9 @@ impl Ui<'_, '_> {
     /// Record a clickable area and tell what the mouse and keyboard are doing with it.
     /// Ghi nhận một vùng bấm được và cho biết chuột, bàn phím đang làm gì với nó.
     fn register(&mut self, x: f32, y: f32, w: f32, h: f32, action: Action) -> Btn {
+        if action != Action::Scroll {
+            self.tabs.push(action.clone());
+        }
         let (mut top, mut bottom) = (y, y + h);
         if let Some((a, b)) = self.limit {
             top = top.max(a);
@@ -430,14 +483,14 @@ impl Ui<'_, '_> {
             h: ((bottom - top) * s) as i32,
             action,
         };
-        let index = self.hits.len();
         let hover = hit.contains(self.st.mouse);
-        self.hits.push(hit);
-        Btn {
+        let btn = Btn {
             hover,
-            press: hover && self.st.pressed == Some(index),
-            focus: self.st.focus == Some(index),
-        }
+            press: hover && self.st.pressed.as_ref() == Some(&hit.action),
+            focus: self.st.focus.as_ref() == Some(&hit.action),
+        };
+        self.hits.push(hit);
+        btn
     }
 
     fn hover_bg(&self, b: &Btn, bg: Color) -> Color {
@@ -687,6 +740,21 @@ impl Ui<'_, '_> {
         W0 - 50.0 - 12.0 - control_w - 16.0
     }
 
+    /// The text, shortened with an ellipsis when it is wider than `w`. / Dòng chữ, rút gọn bằng dấu ba chấm khi rộng hơn `w`.
+    fn shorten(&self, text: &str, size: Size, w: f32) -> String {
+        if self.p.text_width(text, size) <= w {
+            return text.to_string();
+        }
+        let mut s: Vec<char> = text.chars().take(200).collect();
+        while s.pop().is_some() {
+            let short = format!("{}…", s.iter().collect::<String>().trim_end());
+            if self.p.text_width(&short, size) <= w {
+                return short;
+            }
+        }
+        String::new()
+    }
+
     fn segmented_width(&self, items: &[&str], min_w: f32) -> f32 {
         items
             .iter()
@@ -790,7 +858,7 @@ fn draw_preview(u: &Ui, pv: Option<&Preview>, x: f32, y: f32, w: f32, h: f32) {
     // Room for the bezel and the stand. / Chừa chỗ cho viền và chân màn hình.
     let s = ((w - 12.0) / aw).min((h - 22.0) / ah);
     let (mw, mh) = (aw * s, ah * s);
-    let (mx, my) = (x + 6.0 + (w - 12.0 - mw) / 2.0, y + 6.0);
+    let (mx, my) = (x + 6.0 + (w - 12.0 - mw) / 2.0, y + 6.0 + (h - 22.0 - mh) / 2.0);
     u.p.fill_border(mx - 6.0, my - 6.0, mw + 12.0, mh + 12.0, 10.0, c.surface3, c.border_strong);
     u.p.fill(mx, my, mw, mh, 4.0, mix(c.surface3, c.bg, 0.6));
     u.p.fill(mx + mw / 2.0 - 8.0, my + mh + 6.0, 16.0, 6.0, 0.0, c.border_strong);
@@ -838,6 +906,19 @@ fn draw_preview(u: &Ui, pv: Option<&Preview>, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
+/// Window count and shape of the previewed layout. / Số cửa sổ và kiểu chia của bố cục xem trước.
+fn preview_info(d: &UiData) -> String {
+    match &d.preview {
+        Some(p) if p.windows > 0 => format!(
+            "{} {} · {}",
+            p.windows,
+            t("windows", "cửa sổ"),
+            shape_name(&p.shape, p.sides)
+        ),
+        _ => t("Nothing to arrange yet", "Chưa có gì để xếp").to_string(),
+    }
+}
+
 fn page_overview(u: &mut Ui, d: &UiData) {
     let c = u.p.colors;
     let cfg = &d.cfg;
@@ -849,15 +930,7 @@ fn page_overview(u: &mut Ui, d: &UiData) {
     let title = t("Layout of the current monitor", "Bố cục màn hình đang dùng");
     let title_w = u.p.text_width(title, Size::Item) + 4.0;
     u.p.text(title, X0 + 50.0, y + 10.0, title_w, 28.0, Size::Item, c.text, Align::Left);
-    let mut info = match &d.preview {
-        Some(p) if p.windows > 0 => format!(
-            "{} {} · {}",
-            p.windows,
-            t("windows", "cửa sổ"),
-            shape_name(&p.shape, p.sides)
-        ),
-        _ => t("Nothing to arrange yet", "Chưa có gì để xếp").to_string(),
-    };
+    let mut info = preview_info(d);
     if let Some(desk) = &d.desktop {
         info = format!("{} · {info}", desk.label());
     }
@@ -869,7 +942,7 @@ fn page_overview(u: &mut Ui, d: &UiData) {
 
     let buttons = [
         ("\u{E80A}", t("Arrange this monitor", "Sắp xếp màn hình này"), Tone::Blue, Action::ArrangeHere),
-        ("\u{E7F4}", t("Every monitor", "Mọi màn hình"), Tone::Sky, Action::ArrangeAll),
+        ("\u{E7F4}", t("Arrange every monitor", "Sắp xếp mọi màn hình"), Tone::Sky, Action::ArrangeAll),
         ("\u{E8AB}", t("Another layout", "Kiểu chia khác"), Tone::Purple, Action::NextLayout),
         ("\u{E7A7}", t("Undo", "Hoàn tác"), Tone::Gray, Action::Undo),
     ];
@@ -878,9 +951,20 @@ fn page_overview(u: &mut Ui, d: &UiData) {
         u.button(bx, by, bw, 34.0, label, Some((tone, glyph, Size::GlyphSmall)), c.surface2, action);
         by += 40.0;
     }
+    // What dragging does depends on the options. / Kéo cửa sổ có tác dụng gì là tuỳ lựa chọn.
     let tips = [
-        t("Drag an edge: the ratio is kept", "Kéo cạnh: nhớ tỉ lệ mới"),
-        t("Drop on another cell: swap", "Thả vào ô khác: đổi chỗ"),
+        if cfg.auto {
+            t("Drag an edge: the ratio is kept", "Kéo cạnh: nhớ tỉ lệ mới")
+        } else {
+            t("Drag an edge, then arrange", "Kéo cạnh rồi Sắp xếp: nhớ tỉ lệ")
+        },
+        if cfg.auto {
+            t("Drop on another cell: swap", "Thả vào ô khác: đổi chỗ")
+        } else if cfg.keep_position {
+            t("Move, then arrange: swap", "Đổi chỗ: kéo rồi Sắp xếp")
+        } else {
+            t("Drag to swap needs auto arrange", "Kéo để đổi chỗ: cần bật tự động")
+        },
         t("Press again: active window first", "Bấm lại: cửa sổ đang dùng lên đầu"),
     ];
     for (i, tip) in tips.iter().enumerate() {
@@ -1060,21 +1144,38 @@ fn page_layout(u: &mut Ui, d: &UiData) {
     y += ROW * 2.0 + GAP;
     let h = Y0 + H0 - y;
     u.card(X0, y, W0, h);
-    u.p.text(t("Tips", "Mẹo"), X0 + 16.0, y + 6.0, 200.0, 24.0, Size::Item, c.text, Align::Left);
+    // The result of the choices above, right next to them. / Kết quả của các lựa chọn trên, ngay bên cạnh.
+    let pw = 272.0;
+    draw_preview(u, d.preview.as_ref(), X0 + 8.0, y + 10.0, pw, h - 18.0);
+    let (tx, tw) = (X0 + pw + 24.0, W0 - pw - 40.0);
+    u.p.text(
+        t("Result if you arrange now", "Kết quả nếu sắp xếp ngay"),
+        tx,
+        y + 12.0,
+        tw,
+        24.0,
+        Size::Item,
+        c.text,
+        Align::Left,
+    );
+    u.p.text_cut(&preview_info(d), tx, y + 36.0, tw, 18.0, Size::Small, c.text3, Align::Left);
     let tips = [
-        t(
-            "Drag the edge of a window: the divider follows and is kept for this group of apps",
-            "Kéo cạnh một cửa sổ: đường chia dịch theo và được nhớ cho đúng nhóm ứng dụng đó",
-        ),
-        t(
-            "Win+Alt+W steps through the layouts; the one you stop at is kept",
-            "Win+Alt+W đổi lần lượt các kiểu chia; dừng ở kiểu nào thì nhớ kiểu đó",
-        ),
+        if cfg.auto {
+            t("Changes apply at once", "Đổi lựa chọn là xếp lại ngay")
+        } else {
+            t("Arranged monitors follow at once", "Màn hình đã xếp sẽ đổi theo ngay")
+        },
+        if cfg.auto {
+            t("Drag an edge: this group of apps keeps it", "Kéo cạnh cửa sổ: nhớ tỉ lệ cho nhóm ứng dụng")
+        } else {
+            t("Drag an edge, then arrange: ratio kept", "Kéo cạnh cửa sổ rồi Sắp xếp: nhớ tỉ lệ")
+        },
+        t("Win+Alt+W: next layout, remembered", "Win+Alt+W: đổi kiểu chia và nhớ kiểu đó"),
     ];
     for (i, tip) in tips.iter().enumerate() {
-        let ty = y + 32.0 + i as f32 * 22.0;
-        u.p.circle(X0 + 22.0, ty + 11.0, 2.0, c.text3);
-        u.p.text(tip, X0 + 34.0, ty, W0 - 50.0, 22.0, Size::Small, c.text2, Align::Left);
+        let ty = y + 66.0 + i as f32 * 24.0;
+        u.p.circle(tx + 6.0, ty + 12.0, 2.0, c.text3);
+        u.p.text(tip, tx + 16.0, ty, tw - 16.0, 24.0, Size::Small, c.text2, Align::Left);
     }
 }
 
@@ -1183,15 +1284,26 @@ fn page_screens(u: &mut Ui, d: &UiData) {
     u.card(X0, y, W0, ROW * 3.0);
     let label = t("Bring back", "Đưa về giữa");
     let bw = u.button_width(label, 28.0, false).max(108.0);
+    // Name the window the button would take. / Nêu rõ nút này sẽ đưa cửa sổ nào.
+    let which = match &d.back {
+        Some((app, title)) if app.is_empty() => title.clone(),
+        Some((app, title)) => {
+            let name = profiles::display_name(app);
+            if title.is_empty() || title.contains(&name) {
+                if title.is_empty() { name } else { title.clone() }
+            } else {
+                format!("{name}: {title}")
+            }
+        }
+        None => t("no window used yet", "chưa có cửa sổ nào vừa dùng").to_string(),
+    };
+    let which = u.shorten(&format!("Win+Alt+C · {which}"), Size::Small, Ui::text_room(bw) - 2.0);
     u.row(
         y,
         ROW,
         Some((Tone::Amber, "\u{E73F}", Size::GlyphSmall)),
         t("Bring the last window to the middle", "Đưa cửa sổ vừa dùng về giữa"),
-        Some(t(
-            "Win+Alt+C · not maximized any more, a handy size, centred",
-            "Win+Alt+C · thôi phóng to, thu về cỡ vừa rồi đặt giữa",
-        )),
+        Some(&which),
         Ui::text_room(bw),
     );
     u.button(X0 + W0 - 12.0 - bw, y + 10.0, bw, 28.0, label, None, c.surface2, Action::BringBack);
@@ -1203,10 +1315,10 @@ fn page_screens(u: &mut Ui, d: &UiData) {
         y + ROW,
         ROW,
         Some((Tone::Purple, "\u{E740}", Size::GlyphSmall)),
-        t("Size when brought back", "Cỡ khi đưa về giữa"),
+        t("Largest size when brought back", "Cỡ lớn nhất khi đưa về giữa"),
         Some(t(
-            "Share of the screen area · 44% = a 1.5x crop",
-            "Phần diện tích màn hình · 44% = crop 1,5x",
+            "Share of the screen · a handy size is kept as it is",
+            "Phần diện tích màn hình · cỡ đang vừa thì giữ nguyên",
         )),
         Ui::text_room(part_w),
     );
@@ -1221,17 +1333,17 @@ fn page_screens(u: &mut Ui, d: &UiData) {
         y + ROW * 2.0,
         ROW,
         Some((Tone::Green, "\u{E7BA}", Size::GlyphSmall)),
-        t("Rescue windows that open badly", "Tự cứu cửa sổ mở bị tràn"),
+        t("Rescue windows you cannot see", "Tự cứu cửa sổ bị khuất"),
         Some(t(
-            "A new window bigger than the screen or outside it is brought back",
-            "Cửa sổ mới mở to hơn màn hình hoặc lạc ra ngoài được đưa về giữa",
+            "A window that comes up outside the screen or bigger than it is brought back",
+            "Cửa sổ bật lên mà lạc ra ngoài hoặc to hơn màn hình được đưa về giữa",
         )),
         Ui::text_room(56.0),
     );
     u.toggle(X0 + W0 - 16.0, y + ROW * 2.5, cfg.rescue_new, Action::RescueNew);
 }
 
-fn page_apps(u: &mut Ui, d: &UiData) -> f32 {
+fn page_apps(u: &mut Ui, d: &UiData) -> (f32, Option<ScrollBar>) {
     let c = u.p.colors;
     let cfg = &d.cfg;
     let list = d.apps();
@@ -1269,7 +1381,7 @@ fn page_apps(u: &mut Ui, d: &UiData) -> f32 {
             c.text3,
             Align::Center,
         );
-        return 0.0;
+        return (0.0, None);
     }
     let d1 = u.p.px();
     let (top, bottom) = (y + d1, y + h - d1);
@@ -1282,6 +1394,9 @@ fn page_apps(u: &mut Ui, d: &UiData) -> f32 {
     for (i, app) in list.iter().enumerate() {
         let ry = top + i as f32 * APP_ROW - scroll;
         if ry + APP_ROW < top || ry > bottom {
+            // Out of view, but Tab still gets there. / Đang khuất nhưng Tab vẫn tới được.
+            u.tabs.push(Action::RoleMenu(app.clone()));
+            u.tabs.push(Action::ClearRole(app.clone()));
             continue;
         }
         let last = d.last_app.as_deref() == Some(app.as_str());
@@ -1321,14 +1436,25 @@ fn page_apps(u: &mut Ui, d: &UiData) -> f32 {
     }
     u.limit = None;
     u.p.unclip();
-    if max_scroll > 0.0 {
-        // Thin scroll bar on the right edge. / Thanh cuộn mảnh ở mép phải.
-        let track = bottom - top - 20.0;
-        let len = (track * (bottom - top) / total).max(24.0);
-        let at = top + 10.0 + (track - len) * scroll / max_scroll;
-        u.p.fill(X0 + W0 - 6.0, at, 3.0, len, 1.5, c.border_strong);
+    if max_scroll <= 0.0 {
+        return (0.0, None);
     }
-    max_scroll
+    // Thin scroll bar on the right edge, thicker under the mouse. / Thanh cuộn mảnh ở mép phải, dày hơn khi rê chuột.
+    let (t0, track) = (top + 10.0, bottom - top - 20.0);
+    let len = (track * (bottom - top) / total).max(24.0);
+    let at = t0 + (track - len) * scroll / max_scroll;
+    let b = u.register(X0 + W0 - 10.0, t0, 10.0, track, Action::Scroll);
+    let live = b.hover || u.st.pressed == Some(Action::Scroll);
+    let w = if live { 6.0 } else { 3.0 };
+    u.p.fill(X0 + W0 - 3.0 - w, at, w, len, w / 2.0, if live { c.text3 } else { c.border_strong });
+    let s = u.p.scale;
+    let bar = ScrollBar {
+        top: t0 * s,
+        track: track * s,
+        thumb: at * s,
+        len: len * s,
+    };
+    (max_scroll, Some(bar))
 }
 
 fn key_cap(u: &Ui, x: f32, y: f32, keys: &str, desc: &str, desc_w: f32) {
@@ -1406,8 +1532,8 @@ fn page_about(u: &mut Ui, d: &UiData) {
             "Trò chơi, video đang toàn màn hình không bao giờ bị đụng tới.",
         ),
         t(
-            "Minimized and maximized windows keep their cell and go back to it.",
-            "Cửa sổ thu nhỏ, phóng to vẫn giữ ô của nó và trở lại đúng chỗ cũ.",
+            "With auto arrange on, minimized and maximized windows keep their cell.",
+            "Khi bật tự động, cửa sổ thu nhỏ hay phóng to vẫn giữ ô của nó.",
         ),
         t(
             "Apps run as administrator can be moved only if this app runs the same way.",
@@ -1427,6 +1553,7 @@ pub fn paint(p: &Painter, d: &UiData, st: &ViewState) -> Painted {
         p,
         st,
         hits: Vec::new(),
+        tabs: Vec::new(),
         limit: None,
     };
     let c = p.colors;
@@ -1435,18 +1562,34 @@ pub fn paint(p: &Painter, d: &UiData, st: &ViewState) -> Painted {
     p.fill_gradient(0.0, 0.0, W, H * 0.6, 0.0, (c.accent, 0.05), (c.accent, 0.0), false);
     sidebar(&mut u, d);
     u.glass(PANEL_X, OUTER, PANEL_W, SIDE_H, 16.0);
-    let mut max_scroll = 0.0;
+    let (mut max_scroll, mut bar) = (0.0, None);
     match st.page {
         Page::Overview => page_overview(&mut u, d),
         Page::Layout => page_layout(&mut u, d),
         Page::Screens => page_screens(&mut u, d),
-        Page::Apps => max_scroll = page_apps(&mut u, d),
+        Page::Apps => (max_scroll, bar) = page_apps(&mut u, d),
         Page::About => page_about(&mut u, d),
+    }
+    if let Some(text) = &st.toast {
+        toast(&u, text);
     }
     Painted {
         hits: u.hits,
+        tabs: u.tabs,
         max_scroll,
+        bar,
     }
+}
+
+/// Short message in a pill at the bottom of the panel. / Lời báo ngắn trong viên thuốc ở đáy tấm nội dung.
+fn toast(u: &Ui, text: &str) {
+    let c = u.p.colors;
+    let text = u.shorten(text, Size::Button, W0 - 60.0);
+    let (w, h) = (u.p.text_width(&text, Size::Button) + 36.0, 36.0);
+    let (x, y) = (PANEL_X + (PANEL_W - w) / 2.0, OUTER + SIDE_H - h - 12.0);
+    u.p.fill_alpha(x - 3.0, y - 1.0, w + 6.0, h + 6.0, h / 2.0 + 3.0, 0, 0.18);
+    u.p.fill(x, y, w, h, h / 2.0, c.text);
+    u.p.text(&text, x + 12.0, y, w - 24.0, h, Size::Button, c.surface, Align::Center);
 }
 
 #[cfg(test)]
@@ -1470,12 +1613,27 @@ mod tests {
     fn every_page_fits_and_no_two_areas_overlap() {
         let _lock = crate::lang::test_lock();
         let d = UiData::sample();
+        // The tips change with these options. / Các mẹo đổi theo những lựa chọn này.
+        let mut manual = d.clone();
+        manual.cfg.auto = false;
+        let mut plain = manual.clone();
+        plain.cfg.keep_position = false;
+        plain.back = Some(("antigravity ide.exe".into(), "một tiêu đề rất dài ".repeat(12)));
         let mut all_cut: Vec<String> = Vec::new();
-        for vi in [true, false] {
+        for (d, vi) in [(&d, true), (&d, false), (&manual, true), (&manual, false), (&plain, true), (&plain, false)] {
             crate::lang::force(vi);
             for scale in [1.0, 1.5, 2.5] {
                 for page in Page::ALL {
-                    let (painted, cut, bmp) = render(&d, &ViewState::new(page), scale, false);
+                    let st = ViewState {
+                        toast: Some("Đã lưu. Bấm Sắp xếp để áp dụng cho cửa sổ.".into()),
+                        ..ViewState::new(page)
+                    };
+                    let (painted, cut, bmp) = render(d, &st, scale, false);
+                    // One control per action, so focus and clicks can be told apart by it.
+                    // Mỗi việc chỉ có một điều khiển, nên phân biệt tiêu điểm và cú bấm theo việc được.
+                    for (i, a) in painted.tabs.iter().enumerate() {
+                        assert!(!painted.tabs[i + 1..].contains(a), "{page:?}: {a:?}");
+                    }
                     assert_eq!(&bmp[..2], b"BM");
                     if !cut.is_empty() {
                         all_cut.push(format!("{page:?} vi={vi} scale={scale}: {cut:?}"));
@@ -1569,13 +1727,28 @@ mod tests {
         }
         let list = d.apps();
         // Open apps first, then those with a role; no repeats. / Đang mở trước, rồi tới ứng dụng có vai trò; không trùng.
-        assert_eq!(list[0], "code.exe");
+        assert_eq!(list[0], "acad.exe");
+        // Switching windows does not move the rows. / Chuyển cửa sổ không làm các dòng đổi chỗ.
+        let mut other = d.clone();
+        other.open.reverse();
+        assert_eq!(other.apps(), list);
         assert!(list.contains(&"obs64.exe".to_string()));
         assert_eq!(list.len(), 7 + 8 + 1);
         let (top, _, _) = render(&d, &ViewState::new(Page::Apps), 1.0, false);
         assert!(top.max_scroll > 0.0);
         let last = Action::RoleMenu(list.last().unwrap().clone());
         assert!(!top.hits.iter().any(|h| h.action == last));
+        // Tab still reaches it, and scrolling to it shows it. / Tab vẫn tới được, và cuộn tới thì thấy nó.
+        assert!(top.tabs.contains(&last));
+        let st = ViewState {
+            scroll: scroll_to(&d, &last, 0.0).clamp(0.0, top.max_scroll),
+            ..ViewState::new(Page::Apps)
+        };
+        assert!(render(&d, &st, 1.0, false).0.hits.iter().any(|h| h.action == last && h.h >= 27));
+        // Dragging the thumb to either end. / Kéo con trượt tới hai đầu.
+        let bar = top.bar.unwrap();
+        assert_eq!(bar.scroll_at(bar.top - 50.0, top.max_scroll), 0.0);
+        assert_eq!(bar.scroll_at(bar.top + bar.track, top.max_scroll), top.max_scroll);
         let st = ViewState {
             scroll: top.max_scroll,
             ..ViewState::new(Page::Apps)

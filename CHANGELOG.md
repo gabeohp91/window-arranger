@@ -1,5 +1,42 @@
 # Nhật ký thay đổi / Changelog
 
+## 1.2.0 — 2026-12-23
+
+"Đưa về giữa" không còn làm cửa sổ bị loại khỏi lần sắp xếp sau; cửa sổ Cài đặt áp dụng ngay và có hình xem trước.
+"Bring to the middle" no longer leaves a window out of the next arrange; Settings apply at once and show a preview.
+
+### Thêm / Added
+- Trang Bố cục có hình xem trước kết quả; mẹo đổi theo việc đang bật hay tắt tự động.
+  The Layout page shows a preview; the hints follow whether auto mode is on or off.
+- Khi tắt tự động, đổi cài đặt bố cục thì các màn hình đã xếp đổi theo ngay; không áp dụng được thì có lời nhắc bấm Sắp xếp.
+  With auto mode off, layout settings update the monitors already arranged; otherwise a message says to press Arrange.
+- Cửa sổ có sẵn mà nằm khuất cũng được tự cứu khi mở lại từ thu nhỏ hoặc khi chuyển sang nó.
+  Windows out of sight are also rescued when restored or switched to.
+- Hỏi lại trước khi quên những gì đã học. Nút "Đưa về giữa" ghi tên cửa sổ sẽ được đưa về.
+  Asks before forgetting what was learned. The "Bring back" button names the window.
+- Trong Cài đặt: kéo được thanh cuộn, dùng được phím mũi tên, PgUp, PgDn, Home, End; Tab tới được dòng đang khuất.
+  Settings: draggable scroll bar, arrow, PgUp, PgDn, Home, End keys; Tab reaches rows out of view.
+
+### Sửa / Fixed
+- Cửa sổ đã đưa về giữa (do người dùng hay do máy tự cứu) được xếp vào ô như mọi cửa sổ khác khi bấm Sắp xếp. Khi bật tự động, nó đứng yên tới lần bấm đó.
+  A window brought to the middle goes back into the layout on the next Arrange; auto mode leaves it alone until then.
+- Đưa về giữa giữ nguyên cỡ nếu đang vừa, chỉ đổi khi quá to hoặc quá nhỏ, và đưa cửa sổ lên trên các cửa sổ khác.
+  Bringing a window back keeps a handy size and raises the window above the others.
+- Hoàn tác trả lại cả vị trí, tỉ lệ, kiểu chia và thứ tự ô; không còn bị đẩy lại vào ô ngay sau đó; máy tự cứu cửa sổ không làm mất bước hoàn tác.
+  Undo restores positions, ratios, layout and cell order, is no longer overridden, and survives an automatic rescue.
+- Sắp xếp từ khay hay Cài đặt dùng đúng màn hình của cửa sổ vừa dùng, khớp với hình xem trước.
+  Arranging from the tray or Settings uses the monitor of the last used window, as in the preview.
+- "Kiểu chia khác" nói đúng lý do khi không đổi được. Một lệnh chỉ còn một tên: "Sắp xếp mọi màn hình".
+  "Next layout" gives the right reason when it cannot change. One name for "Arrange every monitor".
+- Trang Ứng dụng xếp theo tên nên các dòng không nhảy chỗ. Cửa sổ Cài đặt tự thu nhỏ cho vừa màn hình thấp.
+  The Apps page is sorted by name so rows stay put. The Settings window shrinks to fit low screens.
+
+## 1.1.1 — 2026-12-21
+
+### Sửa / Fixed
+- WindowArranger.exe chạy được trên máy chưa cài Microsoft Visual C++ Redistributable (trước đó cần VCRUNTIME140.dll).
+  Runs on machines without the Microsoft Visual C++ Redistributable (previously needed VCRUNTIME140.dll).
+
 ## 1.1.0 — 2026-12-20
 
 Viết lại bằng Rust (như Gõ Việt), bộ xếp thông minh hơn, có cửa sổ Cài đặt.

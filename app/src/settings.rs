@@ -8,6 +8,7 @@ use std::mem::{size_of, zeroed};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use layout::Role;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -20,14 +21,16 @@ use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, GetClientRect, IsIconic, KillTimer, LoadCursorW, PostQuitMessage,
+    DestroyWindow, GetClientRect, GetForegroundWindow, IsIconic, KillTimer, LoadCursorW, MessageBoxW,
+    PostQuitMessage,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
     ShowWindow, SystemParametersInfoW, TrackPopupMenu, HICON, IDC_ARROW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
+    MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, IDYES, MF_STRING, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION,
@@ -47,6 +50,8 @@ const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 /// Refresh the preview and the app list while the window is open.
 /// Làm mới hình xem trước và danh sách ứng dụng khi cửa sổ đang mở.
 const TIMER_REFRESH: usize = 1;
+/// How long a message stays in the window. / Một lời báo hiện trong cửa sổ bao lâu.
+const TOAST: Duration = Duration::from_secs(4);
 
 /// `--demo`: closing the window ends the program. / `--demo`: đóng cửa sổ là thoát chương trình.
 static QUIT_ON_CLOSE: AtomicBool = AtomicBool::new(false);
@@ -58,7 +63,15 @@ struct Window {
     fonts: Fonts,
     st: ViewState,
     hits: Vec<Hit>,
+    /// Every control in Tab order, also those scrolled out of view. / Mọi điều khiển theo thứ tự Tab, kể cả phần đang cuộn khuất.
+    tabs: Vec<Action>,
     max_scroll: f32,
+    bar: Option<ui::ScrollBar>,
+    /// Dragging the scroll bar: where the thumb was grabbed, in real pixels.
+    /// Đang kéo thanh cuộn: chỗ nắm trên con trượt, theo điểm ảnh thật.
+    drag: Option<f32>,
+    /// When the message disappears. / Lúc lời báo biến mất.
+    toast_end: Option<Instant>,
     tracking: bool,
     data: Option<UiData>,
     /// Data must be read again before the next paint. / Phải đọc lại dữ liệu trước lần vẽ tới.
@@ -103,6 +116,23 @@ pub fn refresh() {
     }
 }
 
+/// The settings window is the one the user is in. / Người dùng đang ở trong cửa sổ cài đặt.
+pub fn in_front() -> bool {
+    with(|w| w.hwnd).is_some_and(|h| unsafe { GetForegroundWindow() == h })
+}
+
+/// Show a short message at the bottom of the window, if it is open.
+/// Hiện một lời báo ngắn ở đáy cửa sổ, nếu cửa sổ đang mở.
+pub fn say(text: &str) {
+    if let Some(hwnd) = with(|w| {
+        w.st.toast = Some(text.to_string());
+        w.toast_end = Some(Instant::now() + TOAST);
+        w.hwnd
+    }) {
+        invalidate(hwnd);
+    }
+}
+
 /// Windows uses the dark theme for apps. / Windows đang dùng giao diện tối cho ứng dụng.
 fn dark_mode() -> bool {
     let (key, name) = (
@@ -137,8 +167,20 @@ fn apply_frame(hwnd: HWND, dark: bool) {
     }
 }
 
-fn window_size(dpi: u32) -> (i32, i32) {
-    let s = dpi as f32 / 96.0;
+/// Drawing scale: the monitor's, or less when the window would not fit its work area.
+/// Tỉ lệ vẽ: theo màn hình, hoặc nhỏ hơn khi cửa sổ không vừa vùng làm việc.
+fn fit_scale(dpi: u32, work: (i32, i32)) -> f32 {
+    let (fw, fh) = window_size(dpi, 0.0); // frame and title bar only / chỉ khung và thanh tiêu đề
+    let room = ((work.0 - fw) as f32 / W).min((work.1 - fh) as f32 / H);
+    (dpi as f32 / 96.0).min(room).max(0.75)
+}
+
+fn work_size(hwnd: HWND) -> (i32, i32) {
+    let r = crate::win::work_area(crate::win::monitor_of(hwnd));
+    (r.w, r.h)
+}
+
+fn window_size(dpi: u32, s: f32) -> (i32, i32) {
     let mut r = RECT {
         left: 0,
         top: 0,
@@ -199,14 +241,14 @@ pub fn open(page: Option<Page>, activate: bool) {
         RegisterClassW(&wc);
 
         let dpi = GetDpiForSystem();
-        let (w, h) = window_size(dpi);
         let mut work = RECT {
             left: 0,
             top: 0,
-            right: w,
-            bottom: h,
+            right: 1280,
+            bottom: 720,
         };
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let (w, h) = window_size(dpi, fit_scale(dpi, (work.right - work.left, work.bottom - work.top)));
         let x = work.left + ((work.right - work.left - w) / 2).max(0);
         let y = work.top + ((work.bottom - work.top - h) / 2).max(0);
         let text = wide(title());
@@ -229,11 +271,12 @@ pub fn open(page: Option<Page>, activate: bool) {
         }
         // The monitor holding the window may use another scale. / Màn hình đặt cửa sổ có thể có tỉ lệ khác.
         let real = GetDpiForWindow(hwnd).max(96);
-        if real != dpi {
-            let (w, h) = window_size(real);
+        let scale = fit_scale(real, work_size(hwnd));
+        let size = window_size(real, scale);
+        if size != (w, h) {
+            let (w, h) = size;
             SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
         }
-        let scale = real as f32 / 96.0;
         let dark = dark_mode();
         apply_frame(hwnd, dark);
         let icons = set_icons(hwnd, scale);
@@ -244,7 +287,11 @@ pub fn open(page: Option<Page>, activate: bool) {
             fonts: Fonts::new(scale),
             st: ViewState::new(page.unwrap_or(Page::Overview)),
             hits: Vec::new(),
+            tabs: Vec::new(),
             max_scroll: 0.0,
+            bar: None,
+            drag: None,
+            toast_end: None,
             tracking: false,
             data: None,
             stale: true,
@@ -285,6 +332,8 @@ fn paint_window(hwnd: HWND) {
             };
             BitBlt(hdc, 0, 0, w, h, surface.hdc, 0, 0, SRCCOPY);
             win.hits = painted.hits;
+            win.tabs = painted.tabs;
+            win.bar = painted.bar;
             win.max_scroll = painted.max_scroll;
             win.st.scroll = win.st.scroll.clamp(0.0, painted.max_scroll);
         });
@@ -301,6 +350,40 @@ fn point(lparam: LPARAM) -> (i32, i32) {
 
 fn hit_at(w: &Window, at: (i32, i32)) -> Option<usize> {
     w.hits.iter().position(|h| h.contains(at))
+}
+
+/// Move the focus with Tab and scroll the app list so that the focused row is in view.
+/// Chuyển tiêu điểm bằng Tab và cuộn danh sách ứng dụng để thấy dòng đang có tiêu điểm.
+fn move_focus(w: &mut Window, back: bool) {
+    let n = w.tabs.len();
+    if n == 0 {
+        return;
+    }
+    let at = w.st.focus.as_ref().and_then(|f| w.tabs.iter().position(|a| a == f));
+    let next = match (at, back) {
+        (None, false) => 0,
+        (None, true) => n - 1,
+        (Some(i), false) => (i + 1) % n,
+        (Some(i), true) => (i + n - 1) % n,
+    };
+    let action = w.tabs[next].clone();
+    if let Some(d) = &w.data {
+        w.st.scroll = ui::scroll_to(d, &action, w.st.scroll).clamp(0.0, w.max_scroll);
+    }
+    w.st.focus = Some(action);
+}
+
+/// Ask before throwing away what cannot be brought back. / Hỏi trước khi bỏ thứ không lấy lại được.
+fn confirm(hwnd: HWND, text: &str) -> bool {
+    let (body, caption) = (wide(text), wide(title()));
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            body.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDYES
+    }
 }
 
 /// Show a menu right under the clicked area; returns the chosen code (0 when none).
@@ -350,11 +433,26 @@ fn act(hwnd: HWND, hit: Hit) {
         Action::Autostart => crate::toggle_autostart(),
         Action::SmartShape => crate::edit_config(|c| c.smart_shape = !c.smart_shape, true),
         Action::SmartRatio => crate::edit_config(|c| c.smart_ratio = !c.smart_ratio, true),
-        Action::KeepPosition => crate::edit_config(|c| c.keep_position = !c.keep_position, false),
+        Action::KeepPosition => crate::edit_config(|c| c.keep_position = !c.keep_position, true),
         Action::RespectMin => crate::edit_config(|c| c.respect_min = !c.respect_min, true),
         Action::SkipSmall => crate::edit_config(|c| c.skip_small = !c.skip_small, true),
         Action::MaxTiles(n) => crate::edit_config(|c| c.max_tiles = n, true),
-        Action::Forget => crate::edit_config(|c| c.forget(), true),
+        Action::Forget => {
+            let Some(cfg) = with(|w| w.data.as_ref().map(|d| d.cfg.clone())).flatten() else {
+                return;
+            };
+            if cfg.weights.is_empty() && cfg.mins.is_empty() && cfg.shapes.is_empty() {
+                say(t("Nothing has been learned yet.", "Chưa học được gì để xoá."));
+            } else if confirm(
+                hwnd,
+                t(
+                    "Forget the learned ratios, minimum sizes and chosen layouts?\nThis cannot be undone.",
+                    "Xoá các tỉ lệ, cỡ tối thiểu đã học và kiểu chia đã chọn?\nViệc này không hoàn tác được.",
+                ),
+            ) {
+                crate::forget();
+            }
+        }
         Action::RoleMenu(app) => {
             let Some(cfg) = with(|w| w.data.as_ref().map(|d| d.cfg.clone())).flatten() else {
                 return;
@@ -381,7 +479,15 @@ fn act(hwnd: HWND, hit: Hit) {
         Action::ClearRole(app) => crate::set_role(&app, None),
         Action::OpenFolder => crate::open_config_folder(),
         Action::BringBack => crate::run(Command::BringBack),
-        Action::Spread => crate::edit_config(|c| c.spread = !c.spread, false),
+        Action::Spread => {
+            crate::edit_config(|c| c.spread = !c.spread, false);
+            say(t(
+                "Applies the next time you arrange every monitor.",
+                "Có tác dụng ở lần Sắp xếp mọi màn hình kế tiếp.",
+            ));
+        }
+        // Handled by the mouse directly. / Chuột xử lý trực tiếp.
+        Action::Scroll => {}
         Action::RescuePct(n) => crate::edit_config(|c| c.rescue_pct = n, false),
         Action::RescueNew => crate::edit_config(|c| c.rescue_new = !c.rescue_new, false),
     }
@@ -400,9 +506,20 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             let changed = with(|w| {
                 let before = hit_at(w, w.st.mouse);
                 w.st.mouse = at;
+                if wparam & 1 == 0 {
+                    // The button was released elsewhere (another window took the mouse).
+                    // Nút chuột đã được thả ở nơi khác (cửa sổ khác giành mất chuột).
+                    w.drag = None;
+                    w.st.pressed = None;
+                }
                 let track = !w.tracking;
                 w.tracking = true;
-                (before != hit_at(w, at), track)
+                let mut changed = before != hit_at(w, at);
+                if let (Some(grab), Some(bar)) = (w.drag, w.bar) {
+                    w.st.scroll = bar.scroll_at(at.1 as f32 - grab, w.max_scroll);
+                    changed = true;
+                }
+                (changed, track)
             });
             if let Some((changed, track)) = changed {
                 if track {
@@ -434,8 +551,17 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             SetCapture(hwnd);
             with(|w| {
                 w.st.mouse = at;
-                w.st.pressed = hit_at(w, at);
+                w.st.pressed = hit_at(w, at).map(|i| w.hits[i].action.clone());
                 w.st.focus = None;
+                if let (Some(Action::Scroll), Some(bar)) = (&w.st.pressed, w.bar) {
+                    // Grab the thumb where it was pressed; a press on the track brings it there first.
+                    // Nắm con trượt ngay chỗ bấm; bấm vào rãnh thì con trượt nhảy tới đó trước.
+                    let y = at.1 as f32;
+                    let on_thumb = y >= bar.thumb && y < bar.thumb + bar.len;
+                    let grab = if on_thumb { y - bar.thumb } else { bar.len / 2.0 };
+                    w.drag = Some(grab);
+                    w.st.scroll = bar.scroll_at(y - grab, w.max_scroll);
+                }
             });
             invalidate(hwnd);
             0
@@ -445,8 +571,12 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             ReleaseCapture();
             let clicked = with(|w| {
                 w.st.mouse = at;
-                match (w.st.pressed.take(), hit_at(w, at)) {
-                    (Some(a), Some(b)) if a == b => w.hits.get(a).cloned(),
+                w.drag = None;
+                // Compared by what it does, not by position: the page may have been redrawn meanwhile.
+                // So theo việc cần làm, không theo vị trí: trang có thể vừa được vẽ lại.
+                let hit = hit_at(w, at).map(|i| w.hits[i].clone());
+                match (w.st.pressed.take(), hit) {
+                    (Some(a), Some(h)) if a == h.action => Some(h),
                     _ => None,
                 }
             })
@@ -467,21 +597,29 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             match wparam as u16 {
                 VK_TAB => {
                     let back = GetKeyState(VK_SHIFT as i32) < 0;
+                    with(|w| move_focus(w, back));
+                    invalidate(hwnd);
+                }
+                key @ (VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END) => {
                     with(|w| {
-                        let n = w.hits.len();
-                        if n > 0 {
-                            w.st.focus = Some(match (w.st.focus, back) {
-                                (None, false) => 0,
-                                (None, true) => n - 1,
-                                (Some(i), false) => (i + 1) % n,
-                                (Some(i), true) => (i + n - 1) % n,
-                            });
-                        }
+                        let to = match key {
+                            VK_UP => w.st.scroll - ui::APP_ROW,
+                            VK_DOWN => w.st.scroll + ui::APP_ROW,
+                            VK_PRIOR => w.st.scroll - ui::LIST_H + ui::APP_ROW,
+                            VK_NEXT => w.st.scroll + ui::LIST_H - ui::APP_ROW,
+                            VK_HOME => 0.0,
+                            _ => w.max_scroll,
+                        };
+                        w.st.scroll = to.clamp(0.0, w.max_scroll);
                     });
                     invalidate(hwnd);
                 }
                 VK_SPACE | VK_RETURN => {
-                    let hit = with(|w| w.st.focus.and_then(|i| w.hits.get(i).cloned())).flatten();
+                    let hit = with(|w| {
+                        let focus = w.st.focus.as_ref()?;
+                        w.hits.iter().find(|h| h.action == *focus).cloned()
+                    })
+                    .flatten();
                     if let Some(hit) = hit {
                         act(hwnd, hit);
                     }
@@ -496,8 +634,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         WM_DPICHANGED => {
             let dpi = (wparam & 0xFFFF) as u32;
             let r = &*(lparam as *const RECT);
+            let dpi = dpi.max(96);
+            let scale = fit_scale(dpi, work_size(hwnd));
+            let (cx, cy) = window_size(dpi, scale);
             let old = with(|w| {
-                w.scale = dpi.max(96) as f32 / 96.0;
+                w.scale = scale;
                 w.fonts = Fonts::new(w.scale);
                 (w.icons, w.scale)
             });
@@ -506,8 +647,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
                 null_mut(),
                 r.left,
                 r.top,
-                r.right - r.left,
-                r.bottom - r.top,
+                cx,
+                cy,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             if let Some((icons, scale)) = old {
@@ -521,9 +662,18 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             0
         }
         WM_TIMER => {
-            let live = with(|w| matches!(w.st.page, Page::Overview | Page::Screens | Page::Apps));
-            if live == Some(true) {
-                refresh();
+            let state = with(|w| {
+                let over = w.toast_end.is_some_and(|end| Instant::now() >= end);
+                if over {
+                    w.toast_end = None;
+                    w.st.toast = None;
+                }
+                (w.st.page != Page::About, over)
+            });
+            match state {
+                Some((true, _)) => refresh(),
+                Some((false, true)) => invalidate(hwnd),
+                _ => {}
             }
             0
         }
@@ -622,4 +772,22 @@ pub fn capture(folder: &str, scale: f32) -> std::io::Result<usize> {
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_fits_small_screens() {
+        // 1366x768 at 125%, 1920x1080 at 175%: smaller than the monitor's scale, whole window visible.
+        // 1366x768 ở 125%, 1920x1080 ở 175%: nhỏ hơn tỉ lệ màn hình, thấy trọn cửa sổ.
+        for (dpi, work) in [(120, (1366, 708)), (168, (1920, 996))] {
+            let s = fit_scale(dpi, work);
+            let (w, h) = window_size(dpi, s);
+            assert!(s < dpi as f32 / 96.0 && w <= work.0 && h <= work.1, "{dpi} {s} {w}x{h}");
+        }
+        assert_eq!(fit_scale(144, (3840, 2088)), 1.5);
+        assert_eq!(fit_scale(96, (1920, 1040)), 1.0);
+    }
 }

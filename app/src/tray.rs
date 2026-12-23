@@ -174,7 +174,7 @@ pub fn show_menu(hwnd: HWND, info: &MenuInfo) -> u32 {
         add(
             menu,
             item::ARRANGE_ALL,
-            t("Arrange every monitor", "Sắp xếp từng màn hình"),
+            t("Arrange every monitor", "Sắp xếp mọi màn hình"),
             "Win+Alt+S",
             false,
         );

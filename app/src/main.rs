@@ -64,7 +64,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
-use arranger::{Arranger, Rescued};
+use arranger::{Arranger, Rescued, Seen, Shape};
 use config::Config;
 use lang::{t, Lang};
 use tray::{item, MenuInfo, Tray, WM_TRAY};
@@ -151,8 +151,9 @@ struct App {
     demo_autostart: bool,
     /// Windows brought back, to look at again. / Cửa sổ vừa đưa về, chờ xem lại.
     rescues: Vec<Rescued>,
-    /// Windows that just appeared, to check for size and position. / Cửa sổ vừa hiện, chờ kiểm cỡ và vị trí.
-    fresh: Vec<isize>,
+    /// Windows that just appeared, were restored or switched to, to check for size and position.
+    /// Cửa sổ vừa hiện, vừa mở lại hoặc vừa được chuyển sang, chờ kiểm cỡ và vị trí.
+    fresh: Vec<(isize, Seen)>,
 }
 
 thread_local! {
@@ -198,7 +199,13 @@ fn message_box(text: &str) {
     }
 }
 
+/// Tell the user something: inside the settings window when they are in it, else next to the tray.
+/// Báo cho người dùng: ngay trong cửa sổ cài đặt khi họ đang ở đó, không thì cạnh khay.
 fn notify(text: &str, warning: bool) {
+    if settings::in_front() {
+        settings::say(text);
+        return;
+    }
     if let Some((Some(tray), auto)) = with_app(|a| (a.tray, a.cfg.auto)) {
         tray.balloon(auto, text, warning);
     }
@@ -257,7 +264,12 @@ pub fn run(cmd: Command) {
                 a.arr.arrange(&mut a.cfg, true, false, false);
                 None
             }
-            Command::Undo => (a.arr.undo() == 0).then(|| t("Nothing to undo", "Không có gì để hoàn tác")),
+            Command::Undo => {
+                // Nothing may move these windows again behind the user's back. / Không để việc hẹn sẵn nào di chuyển lại các cửa sổ này.
+                a.pending.clear();
+                a.rescues.clear();
+                (!a.arr.undo(&mut a.cfg)).then(|| t("Nothing to undo", "Không có gì để hoàn tác"))
+            }
             Command::ToggleAuto => {
                 a.cfg.auto = !a.cfg.auto;
                 a.cfg.dirty = true;
@@ -274,14 +286,19 @@ pub fn run(cmd: Command) {
                 a.arr.equalize(&mut a.cfg);
                 None
             }
-            Command::NextLayout => (!a.arr.next_shape(&mut a.cfg)).then(|| {
-                t(
+            Command::NextLayout => match a.arr.next_shape(&mut a.cfg) {
+                Shape::Changed => None,
+                Shape::Only => Some(t(
                     "No other layout for this number of windows",
                     "Không có kiểu chia nào khác cho số cửa sổ này",
-                )
-            }),
+                )),
+                Shape::Fixed => Some(t(
+                    "Turn on \"Choose the layout by app\" first (Settings, Layout)",
+                    "Cần bật \"Chọn kiểu chia theo ứng dụng\" trước (Cài đặt, trang Bố cục)",
+                )),
+            },
             Command::BringBack => {
-                match a.arr.back_target().and_then(|h| a.arr.bring_back(&mut a.cfg, h)) {
+                match a.arr.back_target().and_then(|h| a.arr.bring_back(&mut a.cfg, h, true)) {
                     Some(job) => {
                         a.rescues.push(job);
                         None
@@ -298,22 +315,46 @@ pub fn run(cmd: Command) {
     }
 }
 
-/// Change the settings; `relayout` = lay the monitors out again when auto mode is on.
-/// Đổi cài đặt; `relayout` = xếp lại các màn hình khi đang bật tự động.
+/// Change the settings. `relayout` = the windows follow at once: every monitor when auto mode is on,
+/// else the monitors that were arranged before. When there is none, say that Arrange applies it.
+/// Đổi cài đặt. `relayout` = cửa sổ đổi theo ngay: mọi màn hình khi bật tự động, không thì các màn hình
+/// đã được xếp trước đó. Nếu không có màn hình nào như vậy thì nhắc bấm Sắp xếp để áp dụng.
 pub fn edit_config(f: impl FnOnce(&mut Config), relayout: bool) {
-    with_app(|a| {
+    change(f, relayout, None);
+}
+
+fn change(f: impl FnOnce(&mut Config), relayout: bool, app: Option<&str>) {
+    let applied = with_app(|a| {
         f(&mut a.cfg);
         a.cfg.dirty = true;
-        if relayout && a.mode != Mode::Demo && a.cfg.auto {
-            a.arr.auto_pass(&mut a.cfg, true, true, 0);
+        if !relayout || a.mode == Mode::Demo {
+            return true;
         }
+        if a.cfg.auto {
+            a.arr.auto_pass(&mut a.cfg, true, true, 0);
+            return true;
+        }
+        a.arr.reapply(&mut a.cfg, app)
     });
     after_op();
+    if applied == Some(false) {
+        settings::say(t(
+            "Saved. Press Arrange to apply it to the windows.",
+            "Đã lưu. Bấm Sắp xếp để áp dụng cho cửa sổ.",
+        ));
+    }
+}
+
+/// Forget everything learned, for good. / Quên hẳn mọi thứ đã học.
+pub fn forget() {
+    with_app(|a| a.arr.forget());
+    edit_config(|c| c.forget(), true);
 }
 
 pub fn set_role(app: &str, role: Option<Role>) {
-    let app = app.to_string();
-    edit_config(
+    let name = app.to_string();
+    let app = name.clone();
+    change(
         move |c| {
             if !config::valid_name(&app) {
                 return;
@@ -328,6 +369,7 @@ pub fn set_role(app: &str, role: Option<Role>) {
             }
         },
         true,
+        Some(&name),
     );
 }
 
@@ -398,6 +440,11 @@ pub fn ui_data() -> Option<ui::UiData> {
             desktop: desktops::info(a.arr.desktop()),
             open: win::open_apps(),
             last_app: a.arr.last_app().filter(|x| x != "?"),
+            back: a.arr.back_target().map(|h| {
+                let h = h as HWND;
+                let app = win::app_of(h);
+                (if app == "?" { String::new() } else { app }, win::title(h))
+            }),
             config_path: config::path_display(),
         }
     })
@@ -508,7 +555,12 @@ fn on_timer(hwnd: HWND, id: usize) {
                 let mut again = Vec::new();
                 for mut job in std::mem::take(&mut a.rescues) {
                     let first = !job.again;
-                    blocked |= !a.arr.check_back(&mut job);
+                    if !a.arr.check_back(&mut job) {
+                        blocked = true;
+                        if !job.by_user {
+                            a.arr.give_up(job.h);
+                        }
+                    }
                     // Sent again (it was still maximized): look once more. / Gửi lại (còn phóng to): xem thêm một lần.
                     if first && job.again {
                         again.push(job);
@@ -528,16 +580,26 @@ fn on_timer(hwnd: HWND, id: usize) {
             }
         }
         TIMER_FRESH => {
-            with_app(|a| {
-                if a.mode == Mode::Demo {
-                    return;
-                }
-                for h in std::mem::take(&mut a.fresh) {
-                    if let Some(job) = a.arr.check_new(&mut a.cfg, h) {
+            // The user may be dragging the window back right now. / Người dùng có thể đang tự kéo cửa sổ về.
+            if mouse_down() {
+                set_timer(TIMER_FRESH, 300);
+                return;
+            }
+            let rescued = with_app(|a| {
+                let mut any = false;
+                for (h, seen) in std::mem::take(&mut a.fresh) {
+                    if let Some(job) = a.arr.check_seen(&mut a.cfg, h, seen) {
                         a.rescues.push(job);
+                        any = true;
                     }
                 }
+                any
             });
+            // Runs after every window switch: skip the rest when nothing moved.
+            // Chạy sau mỗi lần chuyển cửa sổ: không có gì di chuyển thì bỏ qua phần còn lại.
+            if rescued == Some(false) {
+                return;
+            }
         }
         TIMER_SWEEP => {
             with_app(|a| {
@@ -550,6 +612,24 @@ fn on_timer(hwnd: HWND, id: usize) {
         _ => return,
     }
     after_op();
+}
+
+/// Look at a window a moment later, once it has settled, in case it cannot be seen.
+/// Xem lại một cửa sổ sau giây lát, khi nó đã ổn định, phòng khi không nhìn thấy nó.
+fn watch(h: isize, seen: Seen) {
+    let on = with_app(|a| {
+        if !a.cfg.rescue_new || a.mode == Mode::Demo {
+            return false;
+        }
+        match a.fresh.iter_mut().find(|f| f.0 == h) {
+            Some(f) => f.1 = f.1.max(seen),
+            None => a.fresh.push((h, seen)),
+        }
+        true
+    });
+    if on == Some(true) {
+        set_timer(TIMER_FRESH, 700);
+    }
 }
 
 fn on_event(event: u32, hwnd: HWND) {
@@ -566,6 +646,13 @@ fn on_event(event: u32, hwnd: HWND) {
     match event {
         EVENT_SYSTEM_FOREGROUND => {
             with_app(|a| a.arr.note_foreground(hwnd));
+            watch(h, Seen::Focused);
+        }
+        EVENT_SYSTEM_MINIMIZEEND => {
+            watch(h, Seen::Restored);
+            if top() && auto() {
+                set_timer(TIMER_AUTO, 450);
+            }
         }
         EVENT_SYSTEM_MOVESIZEEND => {
             if auto() {
@@ -599,18 +686,8 @@ fn on_event(event: u32, hwnd: HWND) {
             }
             // A new window may open too big or outside the screens: look at it once it has settled.
             // Cửa sổ mới có thể mở quá to hoặc ra ngoài màn hình: xem lại khi nó đã ổn định.
-            let watch = with_app(|a| {
-                let on = a.cfg.rescue_new && a.mode != Mode::Demo;
-                if on && !a.fresh.contains(&h) {
-                    a.fresh.push(h);
-                }
-                (on, a.cfg.auto && a.mode != Mode::Demo)
-            });
-            let (watch, auto) = watch.unwrap_or((false, true));
-            if watch {
-                set_timer(TIMER_FRESH, 700);
-            }
-            if auto {
+            watch(h, Seen::New);
+            if auto() {
                 set_timer(TIMER_AUTO, 450);
             }
         }

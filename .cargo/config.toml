@@ -1,0 +1,5 @@
+# Liên kết tĩnh thư viện C của MSVC: exe chạy được trên máy chưa cài VC++ Redistributable.
+# Thêm ngày 21/12/2026 (trước đó exe cần VCRUNTIME140.dll). Script đóng gói nào đặt
+# RUSTFLAGS hay CARGO_ENCODED_RUSTFLAGS thì phải thêm lại -Ctarget-feature=+crt-static ở đó.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
