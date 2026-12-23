@@ -34,6 +34,7 @@ mod draw;
 mod icon;
 mod keys;
 mod lang;
+mod osd;
 mod settings;
 mod tray;
 mod ui;
@@ -132,6 +133,9 @@ struct App {
     /// Shortcuts are registered (normal use, or `--keys` in test mode).
     /// Có đăng ký phím tắt (dùng thường, hoặc `--keys` ở chế độ thử).
     keys_on: bool,
+    /// Messages may show on the screen (normal use, or `--osd` in test mode).
+    /// Lời báo được hiện trên màn hình (dùng thường, hoặc `--osd` ở chế độ thử).
+    osd: bool,
     /// Shortcuts another program holds. / Phím tắt đang bị chương trình khác giữ.
     taken: Vec<Command>,
 }
@@ -182,16 +186,20 @@ fn message_box(text: &str) {
     }
 }
 
-/// Tell the user something: inside the settings window when they are in it, else next to the tray.
-/// Báo cho người dùng: ngay trong cửa sổ cài đặt khi họ đang ở đó, không thì cạnh khay.
+/// Tell the user something: inside the settings window when they are in it, else on the screen they
+/// work on. / Báo cho người dùng: ngay trong cửa sổ cài đặt khi họ đang ở đó, không thì trên màn hình
+/// họ đang làm việc.
 fn notify(text: &str, warning: bool) {
-    if settings::in_front() {
+    // Test mode stays quiet unless asked, not to flash messages at the user.
+    // Chế độ thử im lặng trừ khi được yêu cầu, để không chớp lời báo trước mắt người dùng.
+    let on_screen = with_app(|a| a.osd) == Some(true);
+    if settings::in_front() || !on_screen {
         settings::say(text);
         return;
     }
-    if let Some((Some(tray), auto)) = with_app(|a| (a.tray, a.cfg.auto)) {
-        tray.balloon(auto, text, warning);
-    }
+    let fg = unsafe { GetForegroundWindow() };
+    let mon = if fg.is_null() { win::monitor_at_cursor() } else { win::monitor_of(fg) };
+    osd::show(text, warning, mon);
 }
 
 /// After every change: save the settings, check moved windows later, update the tray and the
@@ -576,9 +584,9 @@ pub fn ui_data() -> Option<ui::UiData> {
     })
 }
 
-fn open_menu(hwnd: HWND) {
+fn open_menu(hwnd: HWND, wparam: WPARAM) {
     // Do not hold the state while the menu is open. / Không giữ trạng thái trong lúc menu mở.
-    let Some(info) = with_app(|a| {
+    let Some((info, testing)) = with_app(|a| {
         let app = a.arr.last_app().filter(|x| x != "?" && config::valid_name(x));
         let (role, overridden, default_role) = match &app {
             Some(x) => (
@@ -588,7 +596,7 @@ fn open_menu(hwnd: HWND) {
             ),
             None => (Role::Normal, false, Role::Normal),
         };
-        MenuInfo {
+        let info = MenuInfo {
             keys: Command::ALL.map(|c| c.0.key_text(&a.cfg)),
             held: a.arr.this_window().map(|h| a.arr.is_held(h)),
             auto: a.cfg.auto,
@@ -596,7 +604,8 @@ fn open_menu(hwnd: HWND) {
             role,
             overridden,
             default_role,
-        }
+        };
+        (info, a.mode == Mode::Test)
     }) else {
         return;
     };
@@ -606,7 +615,9 @@ fn open_menu(hwnd: HWND) {
         item::ROLE_SIDE => Some(Role::Side),
         _ => Some(Role::Float),
     };
-    match tray::show_menu(hwnd, &info) {
+    // Test mode: the test says where, as x + y * 65536. / Chế độ thử: bài thử cho biết chỗ mở, dạng x + y * 65536.
+    let at = testing.then_some(((wparam & 0xFFFF) as i32, (wparam >> 16 & 0xFFFF) as i32));
+    match tray::show_menu(hwnd, &info, at) {
         item::ARRANGE => run(Command::ArrangeHere),
         item::ARRANGE_ALL => run(Command::ArrangeAll),
         item::NEXT => run(Command::NextLayout),
@@ -997,7 +1008,7 @@ unsafe fn handle_hidden(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         WM_TRAY => {
             match lparam as u32 & 0xFFFF {
                 WM_LBUTTONUP => run(Command::ArrangeHere),
-                WM_RBUTTONUP | WM_CONTEXTMENU => open_menu(hwnd),
+                WM_RBUTTONUP | WM_CONTEXTMENU => open_menu(hwnd, wparam),
                 _ => {}
             }
             0
@@ -1238,6 +1249,7 @@ fn main() {
             rescues: Vec::new(),
             fresh: Vec::new(),
             keys_on: mode == Mode::Normal || (mode == Mode::Test && flag("--keys")),
+            osd: mode != Mode::Test || flag("--osd"),
             taken: Vec::new(),
         };
         let keys_on = app.keys_on;

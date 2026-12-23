@@ -4,10 +4,10 @@
 
 Trình **tự động sắp xếp cửa sổ cho Windows 10/11**, nằm ở khay hệ thống. App giữ cửa sổ trên mọi màn hình luôn xếp gọn cạnh nhau. Mỗi khi bạn mở, đóng, thu nhỏ hay chuyển một cửa sổ, màn hình tự xếp lại. App biết từng loại ứng dụng cần bao nhiêu chỗ, nhớ tỉ lệ chia bạn đã kéo, và đưa được cửa sổ quá to, quá nhỏ hay bị lạc ra ngoài màn hình về giữa.
 
-- Một tệp exe khoảng 930 KB, viết bằng Rust, gọi thẳng Win32: không cần runtime, bộ cài hay quyền quản trị, không chèn mã vào ứng dụng khác.
+- Một tệp exe khoảng 940 KB, viết bằng Rust, gọi thẳng Win32: không cần runtime, bộ cài hay quyền quản trị, không chèn mã vào ứng dụng khác.
 - Hỗ trợ nhiều màn hình với độ phóng khác nhau, màn hình ngang, dọc và siêu rộng, cùng desktop ảo của Windows (Desktop 1, 2, 3…).
 - Có cửa sổ Cài đặt tự vẽ, chế độ sáng và tối theo Windows, song ngữ Việt – Anh.
-- Phiên bản 1.3.0 · Giấy phép MIT.
+- Phiên bản 1.3.1 · Giấy phép MIT.
 
 ## Mục lục
 
@@ -148,10 +148,10 @@ Mã gồm hai crate:
 
 An automatic **window tiler for Windows 10/11** that sits in the system tray. It keeps the windows of every monitor neatly arranged side by side: open, close, minimize or move a window and the screen re-tiles itself. It knows how much room each kind of app needs, remembers the splits you drag, and brings back windows that are too big, too small or lost off-screen.
 
-- One exe of about 930 KB, written in Rust on plain Win32: no runtime, no installer, no admin rights, no hooks injected into other apps.
+- One exe of about 940 KB, written in Rust on plain Win32: no runtime, no installer, no admin rights, no hooks injected into other apps.
 - Multi-monitor and mixed-DPI aware, landscape, portrait and ultra-wide screens, and Windows virtual desktops (Desktop 1, 2, 3…).
 - A self-drawn settings window, light and dark following Windows, English and Vietnamese.
-- Version 1.3.0 · MIT License.
+- Version 1.3.1 · MIT License.
 
 ## Contents
 

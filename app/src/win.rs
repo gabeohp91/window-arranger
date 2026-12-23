@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetWindow, GetWindowPlacement, WINDOWPLACEMENT, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow,
+    GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow,
     ShowWindowAsync, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNOACTIVATE,
 };
@@ -122,6 +122,15 @@ pub fn cloaked(h: HWND) -> bool {
     code == 0 && value != 0
 }
 
+/// Size of the inside of a window. / Kích thước phần trong của một cửa sổ.
+pub fn client_size(h: HWND) -> (i32, i32) {
+    let mut r: RECT = unsafe { zeroed() };
+    unsafe {
+        GetClientRect(h, &mut r);
+    }
+    (r.right, r.bottom)
+}
+
 pub fn zoomed(h: HWND) -> bool {
     unsafe { IsZoomed(h) != 0 }
 }
@@ -138,7 +147,8 @@ pub fn eligible(h: HWND) -> bool {
             return false;
         }
         if let Some(prefix) = ONLY_TITLE.get() {
-            return title(h).starts_with(prefix.as_str());
+            // Test windows are tool windows; the other rules still hold. / Cửa sổ thử là loại công cụ; các luật khác vẫn áp dụng.
+            return title(h).starts_with(prefix.as_str()) && resizable(h) && style(h, true) & WS_EX_TOPMOST == 0;
         }
         if !GetWindow(h, GW_OWNER).is_null() {
             return false;

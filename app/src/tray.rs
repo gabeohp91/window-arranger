@@ -1,5 +1,4 @@
-//! Tray icon, its right-click menu and its notifications.
-//! Biểu tượng ở khay hệ thống, menu chuột phải và thông báo của nó.
+//! Tray icon and its right-click menu. / Biểu tượng ở khay hệ thống và menu chuột phải.
 
 use std::mem::{size_of, zeroed};
 use std::ptr::null;
@@ -7,7 +6,7 @@ use std::ptr::null;
 use layout::Role;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NONE, NIIF_WARNING, NIM_ADD,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -108,18 +107,6 @@ impl Tray {
         }
     }
 
-    /// Small notification next to the tray. / Thông báo nhỏ cạnh khay.
-    pub fn balloon(&self, auto: bool, text: &str, warning: bool) {
-        let mut d = self.data(auto);
-        d.uFlags |= NIF_INFO;
-        copy_text(&mut d.szInfo, text);
-        copy_text(&mut d.szInfoTitle, app_name());
-        d.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_NONE };
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &d);
-        }
-    }
-
     pub fn remove(&self) {
         unsafe {
             let mut d: NOTIFYICONDATAW = zeroed();
@@ -166,7 +153,9 @@ unsafe fn add(menu: HMENU, code: u32, text: &str, keys: &str, checked: bool) {
 /// commands live here; the rest is in the settings window.
 /// Hiện menu tại vị trí chuột và trả về mục được chọn (0 nếu bấm ra ngoài). Menu chỉ giữ các lệnh
 /// dùng hằng ngày; phần còn lại nằm trong cửa sổ cài đặt.
-pub fn show_menu(hwnd: HWND, info: &MenuInfo) -> u32 {
+/// `test_at`: test mode opens it there and leaves the foreground alone.
+/// `test_at`: chế độ thử mở menu tại điểm đó và không đụng tới cửa sổ tiền cảnh.
+pub fn show_menu(hwnd: HWND, info: &MenuInfo, test_at: Option<(i32, i32)>) -> u32 {
     unsafe {
         let menu = CreatePopupMenu();
         let line = || {
@@ -263,10 +252,17 @@ pub fn show_menu(hwnd: HWND, info: &MenuInfo) -> u32 {
         add(menu, item::EXIT, t("Exit", "Thoát"), "", false);
 
         let mut at = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut at);
+        match test_at {
+            Some((x, y)) => at = POINT { x, y },
+            None => {
+                GetCursorPos(&mut at);
+            }
+        }
         // The owner must be in the foreground for the menu to close on an outside click.
         // Cửa sổ chủ phải ở tiền cảnh thì menu mới tự đóng khi bấm ra ngoài.
-        SetForegroundWindow(hwnd);
+        if test_at.is_none() {
+            SetForegroundWindow(hwnd);
+        }
         let chosen = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,

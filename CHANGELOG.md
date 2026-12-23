@@ -1,5 +1,11 @@
 # Nhật ký thay đổi / Changelog
 
+## 1.3.1 — 2026-12-23
+
+### Sửa / Fixed
+- Lời báo của phần mềm (cửa sổ đã ở ô đầu, không có gì để hoàn tác, bật tắt tự động, phím bị chiếm…) nay do phần mềm tự hiện ở phía dưới màn hình đang dùng. Trước đây chúng đi qua thông báo của Windows nên không hiện khi thông báo của Windows bị tắt.
+  Messages of the app (already in the first cell, nothing to undo, auto on or off, shortcuts taken…) are now shown by the app itself at the bottom of the monitor in use. They used to go through Windows notifications and never appeared when those are switched off.
+
 ## 1.3.0 — 2026-12-23
 
 Đổi được phím tắt, để yên riêng một cửa sổ, hoàn tác nhiều bước, và Cài đặt gọn hơn.

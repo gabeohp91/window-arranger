@@ -32,7 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
     ShowWindow, SystemParametersInfoW, TrackPopupMenu, HICON, IDC_ARROW, MF_CHECKED, MF_SEPARATOR,
     MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, IDYES, MF_STRING, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
+    HWND_BOTTOM, SWP_NOSIZE, SWP_SHOWWINDOW, TPM_NONOTIFY, TPM_RETURNCMD, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION,
     WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
@@ -136,7 +136,7 @@ pub fn say(text: &str) {
 }
 
 /// Windows uses the dark theme for apps. / Windows đang dùng giao diện tối cho ứng dụng.
-fn dark_mode() -> bool {
+pub fn dark_mode() -> bool {
     let (key, name) = (
         wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
         wide("AppsUseLightTheme"),
@@ -302,9 +302,14 @@ pub fn open(page: Option<Page>, activate: bool) {
         };
         WINDOW.with(|w| *w.borrow_mut() = Some(window));
         SetTimer(hwnd, TIMER_REFRESH, 1000, None);
-        ShowWindow(hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if activate {
+            ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
+        } else {
+            // In the background means behind everything, out of the way of the user's next click.
+            // Mở nền nghĩa là nằm dưới mọi cửa sổ, không chắn cú bấm kế tiếp của người dùng.
+            let flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
         }
     }
 }
@@ -924,6 +929,20 @@ pub fn capture(folder: &str, scale: f32) -> std::io::Result<usize> {
                 ..ViewState::new(Page::Keys)
             };
             draw(&sample, &st, dark, format!("settings_keys_press_{theme}_{lang}.bmp"))?;
+        }
+    }
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        let texts = [
+            ("short", "Không có gì để hoàn tác", false),
+            ("role", "Đứng đầu nhóm vai trò \"Cột phụ\". Muốn ô lớn hơn thì đổi vai trò.", false),
+            ("long", "Phím tắt đã bị chương trình khác dùng: Win+Alt+A, Win+Alt+S, Win+Alt+Z. Đổi phím ở Cài đặt, trang Phím tắt.", true),
+        ];
+        for (name, text, warning) in texts {
+            let image = crate::osd::image(text, warning, scale, dark)
+                .ok_or_else(|| std::io::Error::other("no surface"))?;
+            std::fs::write(std::path::Path::new(folder).join(format!("message_{name}_{theme}.bmp")), image.to_bmp())?;
+            files += 1;
         }
     }
     Ok(files)
